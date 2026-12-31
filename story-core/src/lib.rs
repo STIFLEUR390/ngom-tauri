@@ -6,6 +6,7 @@ mod db;
 mod error;
 mod images;
 mod jobs;
+mod kokoro_onnx;
 mod library;
 mod local_tts;
 mod models;
@@ -71,4 +72,20 @@ pub fn setup_story_creator(
         downloads: Arc::new(Mutex::new(std::collections::HashMap::new())),
     });
     Ok(())
+}
+
+pub fn has_running_jobs(app: &tauri::AppHandle) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return false;
+    };
+    let Ok(conn) = state.db.lock() else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM jobs WHERE status IN ('running', 'queued'))",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|v| v != 0)
+    .unwrap_or(false)
 }

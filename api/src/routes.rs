@@ -609,11 +609,31 @@ pub async fn serve_media(
         return Err((StatusCode::FORBIDDEN, "Accès refusé".to_string()));
     }
 
-    ServeFile::new(&canonical_file)
+    let want_download = req
+        .uri()
+        .query()
+        .is_some_and(|q| q.split('&').any(|kv| kv == "download=1" || kv == "download=true"));
+    let filename = canonical_file
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "media".to_string());
+
+    let mut res = ServeFile::new(&canonical_file)
         .try_call(req)
         .await
         .map(|res| res.map(Body::new))
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if want_download {
+        if let Ok(val) = axum::http::HeaderValue::from_str(&format!(
+            "attachment; filename=\"{}\"",
+            filename.replace('"', "")
+        )) {
+            res.headers_mut()
+                .insert(axum::http::header::CONTENT_DISPOSITION, val);
+        }
+    }
+    Ok(res)
 }
 
 
@@ -961,6 +981,67 @@ pub async fn upload_cookies(
         "expires_in_secs": COOKIE_TTL_SECS,
         "updated_at": Utc::now().to_rfc3339(),
     })))
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct AutoClipApiRequest {
+    pub max_clips: Option<u32>,
+    pub min_duration_sec: Option<f64>,
+    pub max_duration_sec: Option<f64>,
+    pub burn_subtitles: Option<bool>,
+    pub llm_base_url: Option<String>,
+    pub llm_model: Option<String>,
+    pub api_key: Option<String>,
+}
+
+pub async fn autoclip_job(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<AutoClipApiRequest>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let job = {
+        let jobs = state.jobs.read().await;
+        jobs.get(&id)
+            .cloned()
+            .ok_or((StatusCode::NOT_FOUND, "Job not found".to_string()))?
+    };
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let worker_url = state.next_worker_url();
+    let payload = serde_json::json!({
+        "job_id": id,
+        "segments": job.segments,
+        "max_clips": req.max_clips.unwrap_or(3),
+        "min_duration_sec": req.min_duration_sec.unwrap_or(15.0),
+        "max_duration_sec": req.max_duration_sec.unwrap_or(60.0),
+        "burn_subtitles": req.burn_subtitles.unwrap_or(true),
+        "llm_base_url": req.llm_base_url,
+        "llm_model": req.llm_model,
+        "api_key": req.api_key,
+    });
+    let resp = state
+        .http
+        .post(format!("{worker_url}/autoclip"))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Worker request failed: {e}")))?;
+    if !resp.status().is_success() {
+        let txt = resp.text().await.unwrap_or_default();
+        return Err((StatusCode::BAD_GATEWAY, txt));
+    }
+    let mut data: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Invalid worker response: {e}")))?;
+    if let Some(clips) = data.get_mut("clips").and_then(|v| v.as_array_mut()) {
+        for clip in clips {
+            if let Some(rel) = clip.get("media_url").and_then(|v| v.as_str()) {
+                let normalized = rel.trim_start_matches("/media/");
+                clip["media_url"] = serde_json::json!(format!("/api/jobs/{id}/media/{normalized}"));
+            }
+        }
+    }
+    Ok(Json(data))
 }
 
 #[cfg(test)]

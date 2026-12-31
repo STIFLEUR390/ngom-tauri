@@ -8,33 +8,33 @@ const DEFAULT_STYLE_SUFFIX: &str = "sans texte, sans filigrane, sans signature, 
 
 pub fn seed_defaults(connection: &rusqlite::Connection) -> ApiResult<()> {
     let timestamp = Utc::now().to_rfc3339();
-    // Built-in offline TTS provider (Piper sidecar) and downloadable FR voices.
+    // Built-in offline TTS provider (Kokoro ONNX) sharing Ngom's offline model pack.
     connection.execute(
-        "INSERT OR IGNORE INTO provider_configs (id, name, base_url, kind, models_json, capabilities_json, is_default, priority, enabled, created_at, updated_at) VALUES ('local-piper', 'TTS local (Piper)', 'local://piper', 'local-piper', '{\"text\":[],\"image\":[],\"tts\":[\"piper\"]}', '{\"text\":false,\"image\":false,\"tts\":true,\"vision\":false}', 0, 0, 1, ?1, ?1)",
+        "INSERT OR IGNORE INTO provider_configs (id, name, base_url, kind, models_json, capabilities_json, is_default, priority, enabled, created_at, updated_at) VALUES ('local-kokoro', 'TTS local (Kokoro ONNX)', 'local://kokoro', 'local-kokoro', '{\"text\":[],\"image\":[],\"tts\":[\"kokoro\"]}', '{\"text\":false,\"image\":false,\"tts\":true,\"vision\":false}', 0, 0, 1, ?1, ?1)",
         params![timestamp],
     )?;
     for (id, name, voice, instructions) in [
         (
             "voice-preset-local-siwis",
-            "Narrateur local — Siwis (recommandée)",
-            "fr_FR-siwis-medium",
-            "Voix locale hors ligne Piper, stable d'une vidéo à l'autre.",
+            "Narrateur local — Siwis FR (Kokoro ONNX)",
+            "ff_siwis",
+            "Voix locale hors ligne Kokoro ONNX, partagée avec Ngom.",
         ),
         (
-            "voice-preset-local-mls",
-            "Narrateur local — MLS",
-            "fr_FR-mls-medium",
-            "Voix locale hors ligne Piper (MLS).",
+            "voice-preset-local-sarah",
+            "Narrateur local — Sarah EN-US (Kokoro ONNX)",
+            "af_sarah",
+            "Voix locale hors ligne Kokoro ONNX (Sarah).",
         ),
         (
-            "voice-preset-local-gilles",
-            "Narrateur local — Gilles (léger)",
-            "fr_FR-gilles-low",
-            "Voix locale hors ligne Piper (Gilles, rapide).",
+            "voice-preset-local-adam",
+            "Narrateur local — Adam EN-US (Kokoro ONNX)",
+            "am_adam",
+            "Voix locale hors ligne Kokoro ONNX (Adam).",
         ),
     ] {
         connection.execute(
-            "INSERT OR IGNORE INTO voice_profiles (id, project_id, name, provider_id, model, voice, language, instructions, params_json, created_at, updated_at) VALUES (?1, NULL, ?2, 'local-piper', 'piper', ?3, 'fr', ?4, '{\"response_format\":\"wav\"}', ?5, ?5)",
+            "INSERT OR IGNORE INTO voice_profiles (id, project_id, name, provider_id, model, voice, language, instructions, params_json, created_at, updated_at) VALUES (?1, NULL, ?2, 'local-kokoro', 'kokoro', ?3, 'fr', ?4, '{\"response_format\":\"wav\"}', ?5, ?5)",
             params![id, name, voice, instructions, timestamp],
         )?;
     }

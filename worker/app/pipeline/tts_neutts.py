@@ -10,6 +10,7 @@ import soundfile as sf
 
 from app.config import settings
 from app.pipeline.phonetics import resolve_segment_tts_input
+from app.pipeline.tts_audit import audit_tts_audio
 
 logger = logging.getLogger(__name__)
 _tts_engines: dict[str, object] = {}
@@ -60,6 +61,16 @@ def chunk_text_for_neutts(text: str, max_chars: int = 240) -> list[str]:
     return chunks
 
 
+def _is_clean_reference(ref_path: Path, min_sec: float = 1.5) -> bool:
+    if not ref_path.exists():
+        return False
+    try:
+        info = sf.info(str(ref_path))
+        return info.duration >= min_sec
+    except Exception:
+        return False
+
+
 def synthesize_segments_with_neutts(
     job_dir: Path,
     speakers: list[dict],
@@ -70,7 +81,8 @@ def synthesize_segments_with_neutts(
 ) -> list[Path]:
     """
     Clone each speaker's voice using their reference WAV + reference text via NeuTTS,
-    and synthesize each translated segment into job_dir/tts/seg_<id>.wav with phonetic normalization.
+    borrow clean reference candidates when missing/too short, audit synthesized WAVs
+    with 1 auto-retry on defects, and skip unchanged segments when dirty=False.
     """
     tts_dir = job_dir / "tts"
     tts_dir.mkdir(parents=True, exist_ok=True)
@@ -78,19 +90,35 @@ def synthesize_segments_with_neutts(
     engine = get_neutts_engine(neutts_model)
     speaker_map = {s["id"]: s for s in speakers}
     voice_ready: set[str] = set()
+    resolved_job = job_dir.resolve()
+
+    # Collect clean reference candidates for cross-speaker fallback
+    fallback_ref: Optional[tuple[Path, str]] = None
+    for spk in speakers:
+        ref_rel = spk.get("reference_audio_url")
+        ref_text = spk.get("reference_text", "") or ""
+        if ref_rel and ref_text:
+            candidate = (resolved_job / ref_rel.lstrip("/")).resolve()
+            if candidate.is_relative_to(resolved_job) and _is_clean_reference(candidate):
+                fallback_ref = (candidate, ref_text)
+                break
 
     for spk_id, spk in speaker_map.items():
         ref_rel: Optional[str] = spk.get("reference_audio_url")
-        if not ref_rel:
-            continue
-        resolved_job = job_dir.resolve()
-        ref_path = (resolved_job / ref_rel.lstrip("/")).resolve()
-        if not ref_path.is_relative_to(resolved_job):
-            logger.warning("Skipping out-of-bounds reference_audio_url for %s", spk_id)
-            continue
         ref_text = spk.get("reference_text", "") or ""
+        ref_path: Optional[Path] = None
+        if ref_rel:
+            candidate = (resolved_job / ref_rel.lstrip("/")).resolve()
+            if candidate.is_relative_to(resolved_job) and _is_clean_reference(candidate):
+                ref_path = candidate
+            else:
+                logger.warning("Reference audio invalid/too short for %s, checking fallback", spk_id)
+
+        if ref_path is None and fallback_ref is not None:
+            ref_path, ref_text = fallback_ref
+
         voice_id = f"{job_dir.name}_{spk_id}"
-        if ref_path.exists() and ref_text:
+        if ref_path is not None and ref_path.exists() and ref_text:
             try:
                 with _neutts_lock:
                     engine.add_voice(voice_id, str(ref_path), ref_text)
@@ -102,13 +130,18 @@ def synthesize_segments_with_neutts(
     for seg in segments:
         seg_id = seg["id"]
         spk_id = seg["speaker_id"]
+        out_path = tts_dir / f"seg_{seg_id:04d}.wav"
+
+        if seg.get("dirty") is False and out_path.exists():
+            output_paths.append(out_path)
+            continue
+
         tts_text, _ = resolve_segment_tts_input(
             seg,
             target_lang=target_lang,
             custom_lexicon=pronunciation_lexicon,
             allow_ipa=False,
         )
-        out_path = tts_dir / f"seg_{seg_id:04d}.wav"
 
         chunks = chunk_text_for_neutts(tts_text)
         if not chunks:
@@ -126,13 +159,20 @@ def synthesize_segments_with_neutts(
             output_paths.append(out_path)
             continue
 
-        audio_parts = []
-        for chunk in chunks:
-            with _neutts_lock:
-                wav = engine.infer(chunk, speaker=voice_id if has_voice else None, language=lang_code)
-            audio_parts.append(np.asarray(wav, dtype=np.float32))
+        combined = np.array([], dtype=np.float32)
+        for attempt in range(2):
+            audio_parts = []
+            for chunk in chunks:
+                with _neutts_lock:
+                    wav = engine.infer(chunk, speaker=voice_id if has_voice else None, language=lang_code)
+                audio_parts.append(np.asarray(wav, dtype=np.float32))
+            combined = np.concatenate(audio_parts) if len(audio_parts) > 1 else audio_parts[0]
+            ok, issues = audit_tts_audio(combined, engine.sample_rate)
+            if ok:
+                break
+            if attempt == 0:
+                logger.info("Retrying NeuTTS seg_%04d after audit failure: %s", seg_id, issues)
 
-        combined = np.concatenate(audio_parts) if len(audio_parts) > 1 else audio_parts[0]
         sf.write(str(out_path), combined, engine.sample_rate)
         sig_path.write_text(sig, encoding="utf-8")
         output_paths.append(out_path)

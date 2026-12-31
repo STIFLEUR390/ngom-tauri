@@ -27,7 +27,8 @@ import { getSoundtrack, mixEpisodeSoundtrack, updateSoundtrack } from '~/lib/ipc
 import { listPlatformPresets } from '~/lib/ipc/platform'
 import { previewRender, startRender, validateRender } from '~/lib/ipc/render'
 import { cancelJob, listJobs, retryJob } from '~/lib/ipc/jobs'
-import { getIpcErrorMessage } from '~/lib/ipc/client'
+import { saveFile } from '~/lib/ipc/dialog'
+import { getIpcErrorMessage, invokeCommand } from '~/lib/ipc/client'
 import {
   JOB_UPDATED_EVENT,
   type Character,
@@ -632,7 +633,29 @@ onUnmounted(() => {
                   <UProgress v-if="job.status === 'running'" :model-value="job.progress * 100" size="xs" />
                   <p v-if="job.error" class="text-red-400">{{ job.error }}</p>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="flex flex-wrap items-center gap-1">
+                  <template v-if="job.status === 'done' && (job.result as any)?.outputs?.length">
+                    <UButton
+                      v-for="out in ((job.result as any).outputs as Array<{ platformId?: string; outputPath?: string }>)"
+                      :key="out.outputPath || out.platformId"
+                      size="xs"
+                      color="primary"
+                      icon="i-lucide-download"
+                      @click="async () => {
+                        if (!out.outputPath) return
+                        try {
+                          const dest = await saveFile('Enregistrer la vidéo MP4', `${out.platformId ?? 'story'}.mp4`, ['mp4'])
+                          if (!dest) return
+                          await invokeCommand('export_file_to_destination', { sourcePath: out.outputPath, destinationPath: dest })
+                          statusMsg = `Vidéo enregistrée : ${dest}`
+                        } catch (err) {
+                          errorMsg = getIpcErrorMessage(err)
+                        }
+                      }"
+                    >
+                      Enregistrer {{ out.platformId ?? 'MP4' }}
+                    </UButton>
+                  </template>
                   <UButton
                     v-if="job.status === 'running' || job.status === 'queued'"
                     size="xs"

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -73,18 +74,12 @@ pub async fn local_tts_download_voice(
         );
     };
     let result = async {
-        let dir = local_tts::voices_dir(&state.paths);
         let model_path = local_tts::voice_model_path(&state.paths, &voice.id);
         let config_path = local_tts::voice_config_path(&state.paths, &voice.id);
-        let model_part = dir.join(format!("{}.onnx.part", voice.id));
-        let config_part = dir.join(format!("{}.onnx.json.part", voice.id));
+        let model_part = PathBuf::from(format!("{}.part", model_path.display()));
+        let config_part = PathBuf::from(format!("{}.part", config_path.display()));
         let resume_model = std::fs::metadata(&model_part).map(|m| m.len()).unwrap_or(0);
-        emit(
-            &format!("{}.onnx", voice.id),
-            resume_model,
-            "downloading",
-            None,
-        );
+        emit("kokoro-v1.0.onnx", resume_model, "downloading", None);
         let client = local_tts::download_client()?;
         local_tts::download_file(
             &client,
@@ -94,12 +89,7 @@ pub async fn local_tts_download_voice(
             voice.bytes as u64,
             &cancel,
             |downloaded| {
-                emit(
-                    &format!("{}.onnx", voice.id),
-                    downloaded,
-                    "downloading",
-                    None,
-                )
+                emit("kokoro-v1.0.onnx", downloaded, "downloading", None)
             },
         )
         .await?;
@@ -107,7 +97,7 @@ pub async fn local_tts_download_voice(
             .map(|m| m.len())
             .unwrap_or(0);
         emit(
-            &format!("{}.onnx.json", voice.id),
+            "voices-v1.0.bin",
             voice.bytes as u64 + resume_config,
             "downloading",
             None,
@@ -121,7 +111,7 @@ pub async fn local_tts_download_voice(
             &cancel,
             |downloaded| {
                 emit(
-                    &format!("{}.onnx.json", voice.id),
+                    "voices-v1.0.bin",
                     voice.bytes as u64 + downloaded,
                     "downloading",
                     None,
@@ -129,12 +119,7 @@ pub async fn local_tts_download_voice(
             },
         )
         .await?;
-        emit(
-            &format!("{}.onnx.json", voice.id),
-            total_bytes,
-            "done",
-            None,
-        );
+        emit("voices-v1.0.bin", total_bytes, "done", None);
         Ok::<(), ApiError>(())
     }
     .await;

@@ -101,10 +101,10 @@ fn validate_kind(value: Option<&str>) -> ApiResult<String> {
     let kind = value.unwrap_or("openai-compatible").trim().to_lowercase();
     if !matches!(
         kind.as_str(),
-        "openai-compatible" | "openrouter" | "local-piper"
+        "openai-compatible" | "openrouter" | "local-kokoro" | "local-piper"
     ) {
         return Err(ApiError::validation(
-            "Type de provider inconnu (attendu: openai-compatible, openrouter ou local-piper)",
+            "Type de provider inconnu (attendu: openai-compatible, openrouter ou local-kokoro)",
         ));
     }
     Ok(kind)
@@ -441,7 +441,7 @@ pub async fn test_provider_connection(
         tts: validate_model_list(&provider.models.tts, &[]),
     };
 
-    if provider.kind == "local-piper" {
+    if provider.kind == "local-kokoro" || provider.kind == "local-piper" {
         let catalog = provider.models.tts.clone();
         let validation = ProviderModelValidation {
             text: validate_model_list(&provider.models.text, &catalog),

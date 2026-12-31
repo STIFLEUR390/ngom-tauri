@@ -10,6 +10,7 @@ import soundfile as sf
 
 from app.config import settings
 from app.pipeline.phonetics import resolve_segment_tts_input
+from app.pipeline.tts_audit import audit_tts_audio
 
 logger = logging.getLogger(__name__)
 _kokoro_engine = None
@@ -75,7 +76,7 @@ def synthesize_segments_with_kokoro(
 ) -> list[Path]:
     """
     Synthesize each translated segment using Kokoro ONNX (fast CPU fixed-voice TTS)
-    with phonetic normalization and optional IPA phoneme overrides.
+    with phonetic normalization, optional IPA overrides, dirty-flag skip, and WAV audit.
     """
     tts_dir = job_dir / "tts"
     tts_dir.mkdir(parents=True, exist_ok=True)
@@ -87,6 +88,12 @@ def synthesize_segments_with_kokoro(
     output_paths: list[Path] = []
     for seg in segments:
         seg_id = seg["id"]
+        out_path = tts_dir / f"seg_{seg_id:04d}.wav"
+
+        if seg.get("dirty") is False and out_path.exists():
+            output_paths.append(out_path)
+            continue
+
         tts_input, is_phonemes = resolve_segment_tts_input(
             seg,
             target_lang=target_lang,
@@ -96,7 +103,6 @@ def synthesize_segments_with_kokoro(
         if not tts_input:
             continue
 
-        out_path = tts_dir / f"seg_{seg_id:04d}.wav"
         sig_path = tts_dir / f"seg_{seg_id:04d}.sha256"
         sig = hashlib.sha256(
             f"kokoro|{selected_voice}|{lang_code}|{int(is_phonemes)}|{tts_input}".encode("utf-8")
@@ -105,14 +111,23 @@ def synthesize_segments_with_kokoro(
             output_paths.append(out_path)
             continue
 
-        if is_phonemes:
-            samples, sr = kokoro.create(
-                tts_input, voice=selected_voice, speed=1.0, lang=lang_code, is_phonemes=True
-            )
-        else:
-            samples, sr = kokoro.create(
-                tts_input, voice=selected_voice, speed=1.0, lang=lang_code
-            )
+        samples = None
+        sr = 24000
+        for attempt in range(2):
+            if is_phonemes:
+                samples, sr = kokoro.create(
+                    tts_input, voice=selected_voice, speed=1.0, lang=lang_code, is_phonemes=True
+                )
+            else:
+                samples, sr = kokoro.create(
+                    tts_input, voice=selected_voice, speed=1.0, lang=lang_code
+                )
+            ok, issues = audit_tts_audio(samples, sr)
+            if ok:
+                break
+            if attempt == 0:
+                logger.info("Retrying Kokoro seg_%04d after audit failure: %s", seg_id, issues)
+
         sf.write(str(out_path), samples, sr)
         sig_path.write_text(sig, encoding="utf-8")
         output_paths.append(out_path)

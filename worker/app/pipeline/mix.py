@@ -17,7 +17,7 @@ STREAM_BLOCK_SEC = 30
 
 def apply_fade(audio: np.ndarray, sr: int, fade_ms: float = 20.0) -> np.ndarray:
     """
-    Apply smooth linear fade-in and fade-out (default 20 ms) to prevent clicks/pops
+    Apply smooth Hann-window fade-in and fade-out (default 20 ms) to prevent clicks/pops
     when placing segments or overlapping multiple speakers.
     """
     if len(audio) == 0:
@@ -27,8 +27,9 @@ def apply_fade(audio: np.ndarray, sr: int, fade_ms: float = 20.0) -> np.ndarray:
         return audio
 
     out = audio.astype(np.float32, copy=True)
-    fade_in = np.linspace(0.0, 1.0, fade_samples, dtype=np.float32)
-    fade_out = np.linspace(1.0, 0.0, fade_samples, dtype=np.float32)
+    t = np.linspace(0.0, np.pi, fade_samples, dtype=np.float32)
+    fade_in = 0.5 * (1.0 - np.cos(t))
+    fade_out = 0.5 * (1.0 + np.cos(t))
     out[:fade_samples] *= fade_in
     out[-fade_samples:] *= fade_out
     return out
@@ -145,13 +146,14 @@ def time_stretch_and_mix(
     max_speedup_ratio: Optional[float] = None,
     ducking_db: Optional[float] = None,
     burn_subtitles: bool = False,
+    dual_track_mkv: bool = False,
 ) -> tuple[Path, Path, Path, list[dict]]:
     """
-    1. Enforce minimum cue duration (0.30s) and align each cue to [start, end].
-    2. Time-stretch cues exceeding their slot (pyrubberband + ffmpeg atempo fallback).
-    3. Apply 20ms fade-in/out smoothing and save ready cues.
-    4. Stream-mix vocals + accompaniment in 30s blocks (low RAM for 10h+ videos).
-    5. Export translated .srt and mux final audio (with optional hardsubs) onto original video.
+    1. Enforce minimum cue duration (0.30s) and bidirectional silence borrowing
+       (lead-in up to 180ms + trailing gap) before applying bounded time-stretch.
+    2. Apply 20ms Hann-window fade-in/out smoothing and save ready cues.
+    3. Stream-mix vocals + accompaniment in 30s blocks (low RAM for 10h+ videos).
+    4. Export translated .srt and mux final audio (with optional hardsubs and dual-track MKV).
     """
     tts_dir = job_dir / "tts"
     with sf.SoundFile(str(accompaniment_wav), mode="r") as bg_info:
@@ -164,6 +166,8 @@ def time_stretch_and_mix(
     effective_ducking_db = ducking_db if ducking_db is not None else settings.ducking_db
 
     placed_cues: list[tuple[int, int, Path]] = []
+    prev_end_sec = 0.0
+    min_safe_gap = 0.06
 
     for idx, seg in enumerate(segments):
         seg_id = seg["id"]
@@ -192,7 +196,11 @@ def time_stretch_and_mix(
         next_start = (
             segments[idx + 1]["start"] if idx + 1 < len(segments) else (total_samples / bg_sr)
         )
-        available_duration = max(slot_duration, next_start - seg["start"] - 0.05)
+        # Bidirectional silence borrowing: borrow up to 180ms from preceding silence + trailing gap
+        lead_slack = max(0.0, seg["start"] - (prev_end_sec + min_safe_gap))
+        lead_borrow = min(0.18, lead_slack)
+        placed_start_sec = max(0.0, seg["start"] - lead_borrow)
+        available_duration = max(slot_duration, next_start - placed_start_sec - min_safe_gap)
 
         current_duration = len(audio) / bg_sr
         speed_ratio = 1.0
@@ -209,10 +217,11 @@ def time_stretch_and_mix(
         ready_path = tts_dir / f"ready_{seg_id:04d}.wav"
         sf.write(str(ready_path), audio.astype(np.float32), bg_sr)
 
-        start_sample = max(0, int(seg["start"] * bg_sr))
+        start_sample = max(0, int(placed_start_sec * bg_sr))
         end_sample = min(total_samples, start_sample + len(audio))
         if end_sample > start_sample:
             placed_cues.append((start_sample, end_sample, ready_path))
+            prev_end_sec = end_sample / float(bg_sr)
 
     mixed_wav = job_dir / "mixed_dub.wav"
     stream_mix_blocks(accompaniment_wav, mixed_wav, placed_cues, effective_ducking_db)
@@ -262,6 +271,28 @@ def time_stretch_and_mix(
         check=True,
     )
     _validate_rendered_video(dubbed_video)
+
+    if dual_track_mkv:
+        mkv_path = job_dir / "dubbed_dual.mkv"
+        subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-i", str(original_video),
+                "-i", str(mixed_wav),
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-map", "0:a:0?",
+                "-metadata:s:a:0", "title=Dubbed",
+                "-metadata:s:a:1", "title=Original",
+                "-shortest",
+                str(mkv_path),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
 
     return dubbed_video, mixed_wav, srt_path, segments
 

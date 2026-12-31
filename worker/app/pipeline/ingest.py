@@ -64,8 +64,8 @@ def ingest_media(
                 str(target_video),
             ])
     elif source_url:
-        # yt-dlp handles both YouTube URLs and direct video links
-        ytdlp_args = [
+        # yt-dlp with StreamDub/VidBee-inspired client rotation & error classification
+        base_args = [
             "--no-playlist",
             "--remote-components", "ejs:github",
             "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
@@ -73,33 +73,51 @@ def ingest_media(
             "-o", str(target_video),
         ]
         if user_agent:
-            ytdlp_args += ["--user-agent", user_agent]
+            base_args += ["--user-agent", user_agent]
         if cookies_path and os.path.exists(cookies_path):
-            ytdlp_args += ["--cookies", cookies_path]
-        ytdlp_args.append(source_url)
+            base_args += ["--cookies", cookies_path]
+
+        client_rotations = [None, "tv_embedded,web_safari", "android_vr"]
+        last_exc: Optional[RuntimeError] = None
         try:
-            if getattr(sys, "frozen", False):
-                _run_ytdlp_inprocess(ytdlp_args)
-            else:
-                ytdlp = shutil.which("yt-dlp")
-                cmd = [ytdlp] if ytdlp else [sys.executable, "-m", "yt_dlp"]
-                _run(cmd + ytdlp_args)
-        except RuntimeError as exc:
-            err_text = str(exc)
-            if cookies_path and (
-                "cookies are no longer valid" in err_text.lower()
-                or "sign in to confirm" in err_text.lower()
-            ):
+            for client_spec in client_rotations:
+                ytdlp_args = list(base_args)
+                if client_spec:
+                    ytdlp_args += ["--extractor-args", f"youtube:player_client={client_spec}"]
+                ytdlp_args.append(source_url)
                 try:
-                    Path(cookies_path).unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise RuntimeError(
-                    "Les cookies YouTube ont expiré ou ont été révoqués par YouTube et ont été supprimés. "
-                    "Exportez de nouveaux cookies depuis une fenêtre de navigation privée (youtube.com/robots.txt) puis fermez-la. "
-                    f"Détail: {err_text}"
-                ) from exc
-            raise
+                    if getattr(sys, "frozen", False):
+                        _run_ytdlp_inprocess(ytdlp_args)
+                    else:
+                        ytdlp = shutil.which("yt-dlp")
+                        cmd = [ytdlp] if ytdlp else [sys.executable, "-m", "yt_dlp"]
+                        _run(cmd + ytdlp_args)
+                    last_exc = None
+                    break
+                except RuntimeError as exc:
+                    last_exc = exc
+                    err_low = str(exc).lower()
+                    # Stop immediately on rate-limit/antibot to protect user IP
+                    if "429" in err_low or "too many requests" in err_low:
+                        raise RuntimeError(
+                            f"YouTube limite temporairement les requêtes (HTTP 429). Réessayez plus tard. Détail: {exc}"
+                        ) from exc
+                    if cookies_path and (
+                        "cookies are no longer valid" in err_low
+                        or "sign in to confirm" in err_low
+                    ):
+                        try:
+                            Path(cookies_path).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise RuntimeError(
+                            "Les cookies YouTube ont expiré ou ont été révoqués par YouTube et ont été supprimés. "
+                            "Exportez de nouveaux cookies depuis une fenêtre de navigation privée (youtube.com/robots.txt) puis fermez-la. "
+                            f"Détail: {exc}"
+                        ) from exc
+                    # Otherwise try next player_client in rotation
+            if last_exc is not None:
+                raise last_exc
         finally:
             # Only remove per-job cookie files; persisted (shared) cookies live 7 days.
             if cookies_path:

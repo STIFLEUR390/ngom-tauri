@@ -71,7 +71,20 @@ class SynthesizeRequest(BaseModel):
     max_speedup_ratio: Optional[float] = None
     ducking_db: Optional[float] = None
     burn_subtitles: bool = False
+    dual_track_mkv: bool = False
     pronunciation_lexicon: Optional[dict[str, str]] = None
+
+
+class AutoClipRequest(BaseModel):
+    job_id: str
+    segments: list[dict]
+    max_clips: int = 3
+    min_duration_sec: float = 15.0
+    max_duration_sec: float = 60.0
+    burn_subtitles: bool = True
+    llm_base_url: Optional[str] = None
+    llm_model: Optional[str] = None
+    api_key: Optional[str] = None
 
 
 class RegenerateSegmentRequest(BaseModel):
@@ -219,6 +232,7 @@ def synthesize(req: SynthesizeRequest):
             max_speedup_ratio=req.max_speedup_ratio,
             ducking_db=req.ducking_db,
             burn_subtitles=req.burn_subtitles,
+            dual_track_mkv=req.dual_track_mkv,
         )
         return {
             "dubbed_video_rel": dubbed_video.name,
@@ -228,6 +242,29 @@ def synthesize(req: SynthesizeRequest):
         }
     except Exception as exc:
         logging.exception("Synthesize pipeline failed for job %s", req.job_id)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/autoclip")
+def autoclip(req: AutoClipRequest):
+    job_dir = _safe_job_dir(req.job_id)
+    try:
+        from app.pipeline.autoclip import generate_autoclips_9_16
+
+        clips = generate_autoclips_9_16(
+            job_dir=job_dir,
+            segments=req.segments,
+            max_clips=req.max_clips,
+            min_duration_sec=req.min_duration_sec,
+            max_duration_sec=req.max_duration_sec,
+            burn_subtitles=req.burn_subtitles,
+            llm_base_url=req.llm_base_url,
+            llm_model=req.llm_model,
+            api_key=req.api_key,
+        )
+        return {"job_id": req.job_id, "clips": clips}
+    except Exception as exc:
+        logging.exception("AutoClip failed for job %s", req.job_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 

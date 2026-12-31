@@ -32,6 +32,16 @@ struct DesktopInfo {
     models_extracting: bool,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelsPackStatus {
+    models_dir: String,
+    kokoro_ready: bool,
+    hf_ready: bool,
+    torch_ready: bool,
+    ready: bool,
+}
+
 #[tauri::command]
 fn get_desktop_info(state: tauri::State<DesktopState>) -> DesktopInfo {
     let local_worker_spawned = state.local_worker_spawned.lock().map(|g| *g).unwrap_or(false);
@@ -44,6 +54,270 @@ fn get_desktop_info(state: tauri::State<DesktopState>) -> DesktopInfo {
         local_worker_spawned,
         models_extracting,
     }
+}
+
+fn compute_models_status(data_dir: &Path) -> ModelsPackStatus {
+    let models_dir = data_dir.join("models");
+    let kokoro_model = models_dir.join("kokoro").join("kokoro-v1.0.onnx");
+    let kokoro_voices = models_dir.join("kokoro").join("voices-v1.0.bin");
+    let kokoro_ready = kokoro_model.is_file() && kokoro_voices.is_file();
+    let hf_ready = models_dir.join("huggingface").exists();
+    let torch_ready = models_dir.join("torch").exists();
+    ModelsPackStatus {
+        models_dir: models_dir.to_string_lossy().to_string(),
+        kokoro_ready,
+        hf_ready,
+        torch_ready,
+        ready: kokoro_ready || hf_ready || torch_ready,
+    }
+}
+
+fn apply_models_env_vars(models_dir: &Path) {
+    let hf_home = models_dir.join("huggingface");
+    let hf_hub_cache = hf_home.join("hub");
+    let torch_home = models_dir.join("torch");
+    let xdg_cache = models_dir.join("cache");
+    let kokoro_model = models_dir.join("kokoro").join("kokoro-v1.0.onnx");
+    let kokoro_voices = models_dir.join("kokoro").join("voices-v1.0.bin");
+    unsafe {
+        if hf_home.exists() {
+            std::env::set_var("HF_HOME", &hf_home);
+        }
+        if hf_hub_cache.exists() {
+            std::env::set_var("HF_HUB_CACHE", &hf_hub_cache);
+        }
+        if torch_home.exists() {
+            std::env::set_var("TORCH_HOME", &torch_home);
+        }
+        if xdg_cache.exists() {
+            std::env::set_var("XDG_CACHE_HOME", &xdg_cache);
+        }
+        if kokoro_model.is_file() {
+            std::env::set_var("KOKORO_MODEL_PATH", &kokoro_model);
+        }
+        if kokoro_voices.is_file() {
+            std::env::set_var("KOKORO_VOICES_PATH", &kokoro_voices);
+        }
+    }
+}
+
+fn extract_models_archive(archive_path: &Path, data_dir: &Path) -> Result<(), String> {
+    let models_dir = data_dir.join("models");
+    std::fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
+    let name_lower = archive_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    if name_lower.ends_with(".zip") {
+        let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        for idx in 0..archive.len() {
+            let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
+            let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            // Normalize: if zip already has leading "models/", extract into data_dir; else into data_dir/models
+            let rel = enclosed
+                .strip_prefix("models")
+                .unwrap_or(&enclosed)
+                .to_path_buf();
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let out_path = models_dir.join(&rel);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let mut out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+                std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+            }
+        }
+    } else {
+        let status = Command::new("tar")
+            .args(["-xzf"])
+            .arg(archive_path)
+            .arg("-C")
+            .arg(data_dir)
+            .status()
+            .map_err(|e| format!("Erreur lancement tar: {e}"))?;
+        if !status.success() {
+            return Err("L'extraction tar.gz du pack de modèles a échoué".to_string());
+        }
+        // If archive didn't contain a top-level "models/" folder, check common subdirs
+        for sub in ["kokoro", "huggingface", "torch", "cache"] {
+            let direct = data_dir.join(sub);
+            let target = models_dir.join(sub);
+            if direct.exists() && !target.exists() {
+                let _ = std::fs::rename(&direct, &target);
+            }
+        }
+    }
+
+    apply_models_env_vars(&models_dir);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_models_status(app: AppHandle) -> ModelsPackStatus {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("./ngom_data"));
+    compute_models_status(&data_dir)
+}
+
+#[tauri::command]
+async fn import_models_pack_from_file(
+    app: AppHandle,
+    archive_path: String,
+) -> Result<ModelsPackStatus, String> {
+    let src = PathBuf::from(archive_path.trim());
+    if !src.is_file() {
+        return Err("Fichier d'archive introuvable".to_string());
+    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("./ngom_data"));
+    let _ = app.emit(
+        "models-status",
+        serde_json::json!({ "status": "extracting", "archive": src.to_string_lossy() }),
+    );
+    let data_dir_clone = data_dir.clone();
+    tokio::task::spawn_blocking(move || extract_models_archive(&src, &data_dir_clone))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit("models-status", serde_json::json!({ "status": "ready" }));
+    Ok(compute_models_status(&data_dir))
+}
+
+#[tauri::command]
+async fn download_models_pack_from_github(
+    app: AppHandle,
+    release_url: Option<String>,
+) -> Result<ModelsPackStatus, String> {
+    use futures_util::StreamExt;
+    use std::io::Write;
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("./ngom_data"));
+    std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+
+    let client = reqwest::Client::builder()
+        .user_agent("ngom-desktop")
+        .timeout(std::time::Duration::from_secs(1800))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let download_url = match release_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(url) => url,
+        None => {
+            let mut found: Option<String> = None;
+            for api_url in [
+                "https://api.github.com/repos/STIFLEUR390/ngom-tauri/releases/latest",
+                "https://api.github.com/repos/RoyalDigital16/ngom-tauri/releases/latest",
+            ] {
+                if let Ok(resp) = client.get(api_url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(json) = resp.json::<serde_json::Value>().await {
+                            if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+                                for asset in assets {
+                                    let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                                    if name.starts_with("ngom-models-")
+                                        && (name.ends_with(".tar.gz") || name.ends_with(".zip"))
+                                    {
+                                        if let Some(u) = asset
+                                            .get("browser_download_url")
+                                            .and_then(|v| v.as_str())
+                                        {
+                                            found = Some(u.to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            found.ok_or_else(|| {
+                "Aucun pack ngom-models-*.tar.gz / .zip trouvé sur les releases GitHub. Utilisez l'import local ou saisissez l'URL directe.".to_string()
+            })?
+        }
+    };
+
+    let ext = if download_url.to_lowercase().ends_with(".zip") {
+        "zip"
+    } else {
+        "tar.gz"
+    };
+    let archive_dest = data_dir.join(format!("ngom-models-download.{ext}"));
+    let _ = app.emit(
+        "models-status",
+        serde_json::json!({ "status": "downloading", "url": download_url }),
+    );
+
+    let resp = client
+        .get(&download_url)
+        .send()
+        .await
+        .map_err(|e| format!("Échec téléchargement GitHub: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} lors du téléchargement du pack", resp.status()));
+    }
+    let mut out = std::fs::File::create(&archive_dest).map_err(|e| e.to_string())?;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| e.to_string())?;
+        out.write_all(&bytes).map_err(|e| e.to_string())?;
+    }
+    out.flush().map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "models-status",
+        serde_json::json!({ "status": "extracting", "archive": archive_dest.to_string_lossy() }),
+    );
+    let data_dir_clone = data_dir.clone();
+    let archive_clone = archive_dest.clone();
+    tokio::task::spawn_blocking(move || extract_models_archive(&archive_clone, &data_dir_clone))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = std::fs::remove_file(&archive_dest);
+    let _ = app.emit("models-status", serde_json::json!({ "status": "ready" }));
+    Ok(compute_models_status(&data_dir))
+}
+
+#[tauri::command]
+fn export_file_to_destination(
+    app: AppHandle,
+    source_path: String,
+    destination_path: String,
+) -> Result<String, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("./ngom_data"));
+    let src = std::fs::canonicalize(source_path.trim())
+        .map_err(|_| "Fichier source introuvable".to_string())?;
+    let base = std::fs::canonicalize(&data_dir).unwrap_or(data_dir);
+    if !src.starts_with(&base) {
+        return Err("Chemin source hors du dossier applicatif".to_string());
+    }
+    let dst = PathBuf::from(destination_path.trim());
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&src, &dst).map_err(|e| format!("Copie impossible: {e}"))?;
+    Ok(dst.to_string_lossy().to_string())
 }
 
 fn find_bundled_worker_bin(app: &AppHandle) -> Option<PathBuf> {
@@ -410,6 +684,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_desktop_info,
+            get_models_status,
+            import_models_pack_from_file,
+            download_models_pack_from_github,
+            export_file_to_destination,
             story_core::commands::projects::projects_list,
             story_core::commands::projects::projects_overview,
             story_core::commands::projects::project_get,
@@ -540,6 +818,24 @@ pub fn run() {
             story_core::commands::render::render_preview,
             story_core::commands::render::render_validate,
         ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app_handle = window.app_handle();
+                if story_core::has_running_jobs(app_handle) {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                    let confirm = app_handle
+                        .dialog()
+                        .message("Un rendu ou job est actuellement en cours. Voulez-vous vraiment quitter Ngom Studio ?")
+                        .title("Rendu en cours")
+                        .kind(MessageDialogKind::Warning)
+                        .buttons(MessageDialogButtons::OkCancel)
+                        .blocking_show();
+                    if !confirm {
+                        api.prevent_close();
+                    }
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building Ngom Desktop Tauri application");
 

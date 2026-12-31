@@ -12,6 +12,8 @@ const isCancelling = ref(false)
 const isRetrying = ref(false)
 const regeneratingSegId = ref<number | null>(null)
 const segmentAudioUrls = ref<Record<number, string>>({})
+const isClipping = ref(false)
+const autoClips = ref<Array<{ index: number; title: string; start: number; end: number; duration: number; score: number; media_url: string }>>([])
 const errorMsg = ref<string | null>(null)
 
 const dubbedVideoEl = ref<HTMLVideoElement | null>(null)
@@ -296,7 +298,7 @@ onUnmounted(() => {
           <h2 class="text-lg font-semibold text-white">Résultat final</h2>
           <div class="flex flex-wrap items-center gap-2">
             <UButton
-              :href="mediaUrl(job.dubbed_video_url)"
+              :href="`${mediaUrl(job.dubbed_video_url)}?download=1`"
               download="dubbed.mp4"
               icon="i-lucide-download"
               color="primary"
@@ -306,7 +308,7 @@ onUnmounted(() => {
             </UButton>
             <UButton
               v-if="job.audio_wav_url"
-              :href="mediaUrl(job.audio_wav_url)"
+              :href="`${mediaUrl(job.audio_wav_url)}?download=1`"
               download="mixed_dub.wav"
               icon="i-lucide-music"
               variant="outline"
@@ -316,7 +318,7 @@ onUnmounted(() => {
             </UButton>
             <UButton
               v-if="job.subtitle_srt_url"
-              :href="mediaUrl(job.subtitle_srt_url)"
+              :href="`${mediaUrl(job.subtitle_srt_url)}?download=1`"
               download="dubbed.srt"
               icon="i-lucide-captions"
               variant="outline"
@@ -324,9 +326,50 @@ onUnmounted(() => {
             >
               Sous-titres .SRT
             </UButton>
+            <UButton
+              type="button"
+              color="secondary"
+              variant="soft"
+              size="sm"
+              icon="i-lucide-scissors"
+              :loading="isClipping"
+              @click="async () => {
+                isClipping = true
+                errorMsg = null
+                try {
+                  const res = await $fetch<{ clips: typeof autoClips.value }>(`${config.public.apiBase}/api/jobs/${jobId}/autoclip`, {
+                    method: 'POST',
+                    body: { max_clips: 3, min_duration_sec: 15, max_duration_sec: 60, burn_subtitles: true },
+                  })
+                  autoClips = res.clips ?? []
+                } catch (err) {
+                  errorMsg = extractError(err, 'Erreur Auto-Clip 9:16.')
+                } finally {
+                  isClipping = false
+                }
+              }"
+            >
+              Auto-Clip 9:16
+            </UButton>
           </div>
         </div>
       </template>
+
+      <div v-if="autoClips.length" class="mb-4 rounded-lg border border-gray-800 bg-gray-950/60 p-3 space-y-3">
+        <div class="text-xs font-semibold text-primary-400">Clips verticaux 9:16 générés ({{ autoClips.length }})</div>
+        <div class="grid gap-3 md:grid-cols-3">
+          <div v-for="clip in autoClips" :key="clip.index" class="rounded border border-gray-800 bg-gray-900 p-2 space-y-2">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-medium text-white">{{ clip.title }}</span>
+              <span class="text-gray-400">{{ clip.duration }}s</span>
+            </div>
+            <video controls class="w-full rounded bg-black max-h-64" :src="mediaUrl(clip.media_url)" />
+            <UButton :href="`${mediaUrl(clip.media_url)}?download=1`" :download="`clip_${clip.index}.mp4`" size="xs" variant="soft" icon="i-lucide-download" block>
+              Télécharger
+            </UButton>
+          </div>
+        </div>
+      </div>
 
       <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div class="space-y-1.5">

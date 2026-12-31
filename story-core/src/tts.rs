@@ -281,7 +281,7 @@ pub async fn synthesize_speech(
         let Some(model) = model else {
             continue;
         };
-        let plan_voice = if provider.kind == "local-piper" {
+        let plan_voice = if provider.kind == "local-kokoro" || provider.kind == "local-piper" {
             match &voice {
                 Some(value) => Some(value.clone()),
                 None => continue,
@@ -297,7 +297,7 @@ pub async fn synthesize_speech(
                 None => continue,
             }
         };
-        let plan_format = if provider.kind == "local-piper" {
+        let plan_format = if provider.kind == "local-kokoro" || provider.kind == "local-piper" {
             "wav".to_string()
         } else {
             format.clone()
@@ -369,7 +369,7 @@ pub async fn synthesize_speech(
     let mut last_error: Option<ApiError> = None;
 
     for plan in &plans {
-        if plan.provider.kind == "local-piper" {
+        if plan.provider.kind == "local-kokoro" || plan.provider.kind == "local-piper" {
             let voice = plan.voice.clone().unwrap_or_default();
             std::fs::create_dir_all(&cache_dir)?;
             let file_name = format!("{}.{}", plan.key, plan.format);

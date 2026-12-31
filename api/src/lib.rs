@@ -42,6 +42,7 @@ pub async fn start_server(config: AppConfig, bind_ip: [u8; 4]) -> anyhow::Result
             post(routes::regenerate_segment),
         )
         .route("/api/jobs/:id/render", post(routes::trigger_render))
+        .route("/api/jobs/:id/autoclip", post(routes::autoclip_job))
         .route("/api/jobs/:id/cancel", post(routes::cancel_job))
         .route("/api/jobs/:id/retry", post(routes::retry_job))
         .route("/api/jobs/:id/media/*path", get(routes::serve_media))

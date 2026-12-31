@@ -19,7 +19,7 @@ import {
 } from '~/lib/ipc/settings'
 import { pickFile } from '~/lib/ipc/dialog'
 import { checkForUpdates, installUpdate } from '~/lib/ipc/updater'
-import { getIpcErrorMessage } from '~/lib/ipc/client'
+import { getIpcErrorMessage, invokeCommand } from '~/lib/ipc/client'
 import type {
   BinariesDiagnostic,
   LocalTtsVoice,
@@ -30,11 +30,23 @@ import type {
   UpdateCheckResult,
 } from '~/lib/ipc/types'
 
+type ModelsPackStatus = {
+  modelsDir: string
+  kokoroReady: boolean
+  hfReady: boolean
+  torchReady: boolean
+  ready: boolean
+}
+
 const providers = ref<ProviderConfig[]>([])
 const voices = ref<LocalTtsVoice[]>([])
 const styles = ref<StylePreset[]>([])
 const binaries = ref<BinariesDiagnostic | null>(null)
 const systemDiag = ref<SystemDiagnostic | null>(null)
+const modelsPack = ref<ModelsPackStatus | null>(null)
+const customModelsUrl = ref('')
+const importingModels = ref(false)
+const downloadingModels = ref(false)
 
 const apiKeyInputs = ref<Record<string, string>>({})
 const testResults = ref<Record<string, ProviderConnectionTest>>({})
@@ -45,6 +57,48 @@ const statusMsg = ref<string | null>(null)
 const updateResult = ref<UpdateCheckResult | null>(null)
 const checkingUpdate = ref(false)
 const installingUpdate = ref(false)
+
+async function refreshModelsStatus() {
+  try {
+    modelsPack.value = await invokeCommand<ModelsPackStatus>('get_models_status')
+  } catch {
+    // ignore outside Tauri
+  }
+}
+
+async function handleImportModelsFile() {
+  errorMsg.value = null
+  try {
+    const picked = await pickFile('Importer un pack de modèles (.zip ou .tar.gz)', ['zip', 'gz', 'tgz'])
+    if (!picked) return
+    importingModels.value = true
+    modelsPack.value = await invokeCommand<ModelsPackStatus>('import_models_pack_from_file', {
+      archivePath: picked,
+    })
+    voices.value = await listLocalTtsVoices()
+    statusMsg.value = `Pack de modèles importé dans ${modelsPack.value.modelsDir}`
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    importingModels.value = false
+  }
+}
+
+async function handleDownloadModelsGithub() {
+  downloadingModels.value = true
+  errorMsg.value = null
+  try {
+    modelsPack.value = await invokeCommand<ModelsPackStatus>('download_models_pack_from_github', {
+      releaseUrl: customModelsUrl.value.trim() || null,
+    })
+    voices.value = await listLocalTtsVoices()
+    statusMsg.value = `Pack de modèles téléchargé et installé dans ${modelsPack.value.modelsDir}`
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    downloadingModels.value = false
+  }
+}
 
 async function handleCheckUpdates() {
   checkingUpdate.value = true
@@ -86,6 +140,7 @@ async function loadAll() {
     styles.value = s
     binaries.value = b
     systemDiag.value = sys
+    await refreshModelsStatus()
   } catch (err) {
     errorMsg.value = getIpcErrorMessage(err)
   }
@@ -275,12 +330,12 @@ onMounted(() => {
       </div>
     </UCard>
 
-    <!-- Voix locales Piper -->
+    <!-- Voix locales Kokoro ONNX -->
     <UCard class="border-gray-800 bg-gray-900/70">
       <template #header>
         <div class="flex items-center gap-2">
           <UIcon name="i-lucide-mic" class="size-5 text-primary-400" />
-          <h2 class="font-semibold text-white">Voix locales Piper (Hors ligne, 0 €)</h2>
+          <h2 class="font-semibold text-white">Voix locales Kokoro ONNX (Hors ligne, pack Ngom)</h2>
         </div>
       </template>
 
@@ -381,6 +436,66 @@ onMounted(() => {
             <UButton size="xs" variant="soft" @click="handlePickBinary('ffprobe')">Choisir binaire...</UButton>
           </div>
         </div>
+      </div>
+    </UCard>
+
+    <!-- Pack de Modèles IA Hors-Ligne -->
+    <UCard class="border-gray-800 bg-gray-900/70">
+      <template #header>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <UIcon name="i-lucide-package" class="size-5 text-primary-400" />
+            <h2 class="font-semibold text-white">Pack de modèles IA hors-ligne (ngom-models)</h2>
+          </div>
+          <UBadge v-if="modelsPack" :color="modelsPack.ready ? 'success' : 'warning'" size="xs">
+            {{ modelsPack.ready ? 'Installé' : 'Non détecté' }}
+          </UBadge>
+        </div>
+      </template>
+
+      <div class="space-y-4 text-sm">
+        <div v-if="modelsPack" class="flex flex-wrap gap-2 text-xs">
+          <UBadge :color="modelsPack.kokoroReady ? 'success' : 'neutral'" variant="soft">
+            Kokoro ONNX : {{ modelsPack.kokoroReady ? 'OK' : 'Absent' }}
+          </UBadge>
+          <UBadge :color="modelsPack.hfReady ? 'success' : 'neutral'" variant="soft">
+            HuggingFace (Whisper/NeuTTS) : {{ modelsPack.hfReady ? 'OK' : 'Absent' }}
+          </UBadge>
+          <UBadge :color="modelsPack.torchReady ? 'success' : 'neutral'" variant="soft">
+            PyTorch (Demucs) : {{ modelsPack.torchReady ? 'OK' : 'Absent' }}
+          </UBadge>
+        </div>
+        <p v-if="modelsPack" class="text-xs text-gray-400">
+          Emplacement cible : <code class="text-primary-300">{{ modelsPack.modelsDir }}</code>
+        </p>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <UButton
+            size="sm"
+            color="primary"
+            icon="i-lucide-folder-archive"
+            :loading="importingModels"
+            @click="handleImportModelsFile"
+          >
+            Importer depuis un fichier (.zip / .tar.gz)
+          </UButton>
+          <UButton
+            size="sm"
+            variant="soft"
+            color="primary"
+            icon="i-lucide-cloud-download"
+            :loading="downloadingModels"
+            @click="handleDownloadModelsGithub"
+          >
+            Télécharger depuis GitHub Releases
+          </UButton>
+        </div>
+
+        <UInput
+          v-model="customModelsUrl"
+          placeholder="URL directe optionnelle vers ngom-models-*.tar.gz ou .zip (sinon dernière release GitHub)"
+          class="w-full"
+        />
       </div>
     </UCard>
 

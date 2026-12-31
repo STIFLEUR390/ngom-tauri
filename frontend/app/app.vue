@@ -65,7 +65,7 @@
           </div>
 
           <div class="hidden items-center gap-3 text-xs text-gray-400 md:flex">
-            <span>WhisperX · Demucs · NeuTTS · Piper · FFmpeg</span>
+            <span>WhisperX · Demucs · NeuTTS · Kokoro ONNX · FFmpeg</span>
           </div>
         </div>
       </header>
