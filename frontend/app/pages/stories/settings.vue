@@ -1,0 +1,436 @@
+<script setup lang="ts">
+import {
+  deleteProviderApiKey,
+  listProviders,
+  setDefaultProvider,
+  setProviderApiKey,
+  testProviderConnection,
+} from '~/lib/ipc/providers'
+import {
+  deleteLocalTtsVoice,
+  downloadLocalTtsVoice,
+  listLocalTtsVoices,
+} from '~/lib/ipc/local_tts'
+import { listStylePresets } from '~/lib/ipc/styles'
+import {
+  getBinariesDiagnostic,
+  getSystemDiagnostic,
+  setBinaryPath,
+} from '~/lib/ipc/settings'
+import { pickFile } from '~/lib/ipc/dialog'
+import { checkForUpdates, installUpdate } from '~/lib/ipc/updater'
+import { getIpcErrorMessage } from '~/lib/ipc/client'
+import type {
+  BinariesDiagnostic,
+  LocalTtsVoice,
+  ProviderConfig,
+  ProviderConnectionTest,
+  StylePreset,
+  SystemDiagnostic,
+  UpdateCheckResult,
+} from '~/lib/ipc/types'
+
+const providers = ref<ProviderConfig[]>([])
+const voices = ref<LocalTtsVoice[]>([])
+const styles = ref<StylePreset[]>([])
+const binaries = ref<BinariesDiagnostic | null>(null)
+const systemDiag = ref<SystemDiagnostic | null>(null)
+
+const apiKeyInputs = ref<Record<string, string>>({})
+const testResults = ref<Record<string, ProviderConnectionTest>>({})
+const testingId = ref<string | null>(null)
+const downloadingVoiceId = ref<string | null>(null)
+const errorMsg = ref<string | null>(null)
+const statusMsg = ref<string | null>(null)
+const updateResult = ref<UpdateCheckResult | null>(null)
+const checkingUpdate = ref(false)
+const installingUpdate = ref(false)
+
+async function handleCheckUpdates() {
+  checkingUpdate.value = true
+  errorMsg.value = null
+  try {
+    updateResult.value = await checkForUpdates()
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    checkingUpdate.value = false
+  }
+}
+
+async function handleInstallUpdate() {
+  installingUpdate.value = true
+  errorMsg.value = null
+  try {
+    await installUpdate()
+    statusMsg.value = 'Mise à jour installée. Redémarrage recommandé.'
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    installingUpdate.value = false
+  }
+}
+
+async function loadAll() {
+  errorMsg.value = null
+  try {
+    const [p, v, s, b, sys] = await Promise.all([
+      listProviders(),
+      listLocalTtsVoices(),
+      listStylePresets(),
+      getBinariesDiagnostic(),
+      getSystemDiagnostic(),
+    ])
+    providers.value = p
+    voices.value = v
+    styles.value = s
+    binaries.value = b
+    systemDiag.value = sys
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  }
+}
+
+async function handleSaveApiKey(providerId: string) {
+  const key = (apiKeyInputs.value[providerId] ?? '').trim()
+  if (!key) return
+  errorMsg.value = null
+  try {
+    await setProviderApiKey(providerId, key)
+    apiKeyInputs.value[providerId] = ''
+    statusMsg.value = `Clé API enregistrée dans le trousseau système (${providerId}).`
+    providers.value = await listProviders()
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  }
+}
+
+async function handleDeleteApiKey(providerId: string) {
+  try {
+    await deleteProviderApiKey(providerId)
+    providers.value = await listProviders()
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  }
+}
+
+async function handleSetDefault(providerId: string) {
+  try {
+    await setDefaultProvider(providerId)
+    providers.value = await listProviders()
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  }
+}
+
+async function handleTestProvider(providerId: string) {
+  testingId.value = providerId
+  errorMsg.value = null
+  try {
+    testResults.value[providerId] = await testProviderConnection(providerId)
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    testingId.value = null
+  }
+}
+
+async function handleDownloadVoice(voiceId: string) {
+  downloadingVoiceId.value = voiceId
+  errorMsg.value = null
+  try {
+    await downloadLocalTtsVoice(voiceId)
+    voices.value = await listLocalTtsVoices()
+    statusMsg.value = `Voix locale "${voiceId}" téléchargée et prête.`
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    downloadingVoiceId.value = null
+  }
+}
+
+async function handleDeleteVoice(voiceId: string) {
+  try {
+    voices.value = await deleteLocalTtsVoice(voiceId)
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  }
+}
+
+async function handlePickBinary(tool: 'ffmpeg' | 'ffprobe') {
+  try {
+    const picked = await pickFile(`Sélectionner ${tool}`)
+    if (!picked) return
+    binaries.value = await setBinaryPath(tool, picked)
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  }
+}
+
+function formatBytes(bytes: number) {
+  if (!bytes) return '0 o'
+  const units = ['o', 'Ko', 'Mo', 'Go', 'To']
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  return `${(bytes / 1024 ** i).toFixed(1)} ${units[i]}`
+}
+
+onMounted(() => {
+  loadAll()
+})
+</script>
+
+<template>
+  <div class="space-y-8">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-bold text-white">Réglages Story Creator & Système</h1>
+        <p class="mt-1 text-sm text-gray-400">
+          Fournisseurs IA (trousseau OS), voix locales Piper hors ligne, styles visuels et diagnostics FFmpeg partagés.
+        </p>
+      </div>
+      <UButton icon="i-lucide-refresh-cw" variant="soft" color="neutral" @click="loadAll">
+        Actualiser
+      </UButton>
+    </div>
+
+    <UAlert v-if="errorMsg" color="error" variant="soft" :title="errorMsg" icon="i-lucide-alert-circle" />
+    <UAlert v-if="statusMsg" color="success" variant="soft" :title="statusMsg" icon="i-lucide-check-circle" />
+
+    <!-- Fournisseurs IA -->
+    <UCard class="border-gray-800 bg-gray-900/70">
+      <template #header>
+        <div class="flex items-center gap-2">
+          <UIcon name="i-lucide-cpu" class="size-5 text-primary-400" />
+          <h2 class="font-semibold text-white">Fournisseurs IA & Clés API</h2>
+        </div>
+      </template>
+
+      <div class="space-y-4">
+        <div
+          v-for="p in providers"
+          :key="p.id"
+          class="rounded-lg border border-gray-800 bg-gray-950/60 p-4 space-y-3"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="font-semibold text-white">{{ p.name }}</span>
+                <UBadge v-if="p.isDefault" color="primary" variant="subtle" size="xs">Par défaut</UBadge>
+                <UBadge :color="p.hasApiKey ? 'success' : 'warning'" variant="soft" size="xs">
+                  {{ p.hasApiKey ? `Clé configurée (${p.apiKeySource ?? 'keyring'})` : 'Clé manquante' }}
+                </UBadge>
+              </div>
+              <p class="text-xs text-gray-400">{{ p.baseUrl }} · {{ p.kind }}</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <UButton
+                v-if="!p.isDefault"
+                size="xs"
+                variant="soft"
+                color="neutral"
+                @click="handleSetDefault(p.id)"
+              >
+                Définir par défaut
+              </UButton>
+              <UButton
+                size="xs"
+                variant="soft"
+                color="primary"
+                :loading="testingId === p.id"
+                @click="handleTestProvider(p.id)"
+              >
+                Tester
+              </UButton>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <UInput
+              v-model="apiKeyInputs[p.id]"
+              type="password"
+              placeholder="Saisir la clé API (stockée dans le trousseau OS)..."
+              class="flex-1 min-w-60"
+            />
+            <UButton size="sm" color="primary" @click="handleSaveApiKey(p.id)">
+              Enregistrer
+            </UButton>
+            <UButton
+              v-if="p.hasApiKey"
+              size="sm"
+              variant="ghost"
+              color="error"
+              @click="handleDeleteApiKey(p.id)"
+            >
+              Supprimer
+            </UButton>
+          </div>
+
+          <UAlert
+            v-if="testResults[p.id]"
+            :color="testResults[p.id].ok ? 'success' : 'error'"
+            variant="soft"
+            :title="`${testResults[p.id].message} (${testResults[p.id].latencyMs} ms, ${testResults[p.id].modelsCount} modèles)`"
+          />
+        </div>
+      </div>
+    </UCard>
+
+    <!-- Voix locales Piper -->
+    <UCard class="border-gray-800 bg-gray-900/70">
+      <template #header>
+        <div class="flex items-center gap-2">
+          <UIcon name="i-lucide-mic" class="size-5 text-primary-400" />
+          <h2 class="font-semibold text-white">Voix locales Piper (Hors ligne, 0 €)</h2>
+        </div>
+      </template>
+
+      <div class="grid gap-3 md:grid-cols-2">
+        <div
+          v-for="v in voices"
+          :key="v.id"
+          class="flex items-center justify-between gap-3 rounded-lg border border-gray-800 bg-gray-950/60 p-3"
+        >
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="font-medium text-white text-sm">{{ v.label }}</span>
+              <UBadge v-if="v.downloaded" color="success" variant="subtle" size="xs">Installée</UBadge>
+            </div>
+            <p class="text-xs text-gray-400">
+              {{ v.language }} · {{ v.quality }} · {{ formatBytes(v.bytes) }} · {{ v.license }}
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <UButton
+              v-if="!v.downloaded"
+              size="xs"
+              color="primary"
+              :loading="downloadingVoiceId === v.id"
+              @click="handleDownloadVoice(v.id)"
+            >
+              Télécharger
+            </UButton>
+            <UButton
+              v-else
+              size="xs"
+              variant="ghost"
+              color="error"
+              icon="i-lucide-trash-2"
+              @click="handleDeleteVoice(v.id)"
+            />
+          </div>
+        </div>
+      </div>
+    </UCard>
+
+    <!-- Styles visuels -->
+    <UCard class="border-gray-800 bg-gray-900/70">
+      <template #header>
+        <div class="flex items-center gap-2">
+          <UIcon name="i-lucide-palette" class="size-5 text-primary-400" />
+          <h2 class="font-semibold text-white">Styles visuels intégrés ({{ styles.length }})</h2>
+        </div>
+      </template>
+      <div class="grid gap-3 md:grid-cols-2">
+        <div
+          v-for="s in styles"
+          :key="s.id"
+          class="rounded-lg border border-gray-800 bg-gray-950/60 p-3"
+        >
+          <div class="font-medium text-white text-sm">{{ s.name }}</div>
+          <p class="mt-1 text-xs text-gray-400 line-clamp-2">{{ s.stylePrompt }}</p>
+        </div>
+      </div>
+    </UCard>
+
+    <!-- Diagnostics système & FFmpeg partagés -->
+    <UCard class="border-gray-800 bg-gray-900/70">
+      <template #header>
+        <div class="flex items-center gap-2">
+          <UIcon name="i-lucide-wrench" class="size-5 text-primary-400" />
+          <h2 class="font-semibold text-white">Diagnostics FFmpeg & Stockage partagé</h2>
+        </div>
+      </template>
+
+      <div class="space-y-4 text-sm">
+        <div v-if="systemDiag" class="rounded-lg bg-gray-950/60 p-3 space-y-1 text-xs">
+          <div><span class="text-gray-400">Dossier commun (app_data_dir) :</span> <code class="text-primary-300">{{ systemDiag.appDataDir }}</code></div>
+          <div><span class="text-gray-400">Plateforme :</span> {{ systemDiag.platform }} ({{ systemDiag.arch }})</div>
+          <div><span class="text-gray-400">Espace disponible :</span> {{ formatBytes(systemDiag.availableBytes) }} / {{ formatBytes(systemDiag.totalBytes) }}</div>
+        </div>
+
+        <div v-if="binaries" class="grid gap-3 md:grid-cols-2">
+          <div class="rounded-lg border border-gray-800 bg-gray-950/60 p-3 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-medium text-white">ffmpeg</span>
+              <UBadge :color="binaries.ffmpeg.available ? 'success' : 'error'" size="xs">
+                {{ binaries.ffmpeg.available ? binaries.ffmpeg.version ?? 'OK' : 'Absent' }}
+              </UBadge>
+            </div>
+            <p class="text-xs text-gray-400 break-all">{{ binaries.ffmpeg.path ?? binaries.ffmpeg.error }}</p>
+            <UButton size="xs" variant="soft" @click="handlePickBinary('ffmpeg')">Choisir binaire...</UButton>
+          </div>
+
+          <div class="rounded-lg border border-gray-800 bg-gray-950/60 p-3 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-medium text-white">ffprobe</span>
+              <UBadge :color="binaries.ffprobe.available ? 'success' : 'error'" size="xs">
+                {{ binaries.ffprobe.available ? binaries.ffprobe.version ?? 'OK' : 'Absent' }}
+              </UBadge>
+            </div>
+            <p class="text-xs text-gray-400 break-all">{{ binaries.ffprobe.path ?? binaries.ffprobe.error }}</p>
+            <UButton size="xs" variant="soft" @click="handlePickBinary('ffprobe')">Choisir binaire...</UButton>
+          </div>
+        </div>
+      </div>
+    </UCard>
+
+    <!-- Mises à jour signées -->
+    <UCard class="border-gray-800 bg-gray-900/70">
+      <template #header>
+        <div class="flex items-center gap-2">
+          <UIcon name="i-lucide-download-cloud" class="size-5 text-primary-400" />
+          <h2 class="font-semibold text-white">Mises à jour signées</h2>
+        </div>
+      </template>
+
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="text-sm text-gray-300">
+          <template v-if="updateResult">
+            <span v-if="updateResult.available" class="text-primary-400 font-medium">
+              Nouvelle version disponible : {{ updateResult.version }} (actuelle : {{ updateResult.currentVersion }})
+            </span>
+            <span v-else class="text-gray-400">
+              Vous utilisez déjà la dernière version ({{ updateResult.currentVersion }}).
+            </span>
+          </template>
+          <span v-else class="text-gray-400">
+            Vérification manuelle des mises à jour signées depuis GitHub Releases.
+          </span>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <UButton
+            size="sm"
+            variant="soft"
+            color="primary"
+            icon="i-lucide-refresh-cw"
+            :loading="checkingUpdate"
+            @click="handleCheckUpdates"
+          >
+            Vérifier les mises à jour
+          </UButton>
+          <UButton
+            v-if="updateResult?.available"
+            size="sm"
+            color="success"
+            icon="i-lucide-download"
+            :loading="installingUpdate"
+            @click="handleInstallUpdate"
+          >
+            Installer
+          </UButton>
+        </div>
+      </div>
+    </UCard>
+  </div>
+</template>

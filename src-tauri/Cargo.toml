@@ -1,9 +1,9 @@
 [package]
 name = "ngom-desktop"
 version = "0.2.5"
-description = "Ngom Desktop — AI video translation & voice-cloning dubbing app"
+description = "Ngom Desktop — AI video translation, voice-cloning dubbing & story-to-video studio"
 authors = ["RoyalDigital16"]
-edition = "2021"
+edition = "2024"
 
 [lib]
 name = "ngom_desktop_lib"
@@ -15,9 +15,18 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-log = "2"
 ngom-api = { path = "../api" }
+story-core = { path = "../story-core" }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2"

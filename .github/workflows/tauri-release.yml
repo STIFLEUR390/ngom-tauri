@@ -102,12 +102,15 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Ngom Desktop ${{ github.ref_name }}'
           releaseBody: 'Installateurs Ngom Desktop (Tauri 2 + Nuxt 4 + API Rust + Worker IA + FFmpeg/Deno) et pack de modèles IA hors-ligne.'
           releaseDraft: false
           prerelease: false
+          uploadUpdaterJson: true
           args: ${{ matrix.args }}
 
       - name: Build and upload Linux AppImage from .deb
@@ -148,7 +151,10 @@ jobs:
           VERSION="${VERSION:-0.2.5}"
           TAG="${GITHUB_REF_NAME:-v0.2.5}"
           ARCHIVE="ngom-models-${VERSION}.tar.gz"
-          gh release download v0.2.4 -R "${{ github.repository }}" -p "ngom-models-0.2.4.tar.gz" -O "$ARCHIVE"
-          ls -lh "$ARCHIVE"
-          gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || gh release create "$TAG" -R "${{ github.repository }}" --title "Ngom Desktop $TAG" --notes "Installateurs Ngom Desktop (Tauri 2 + Nuxt 4 + API Rust + Worker IA + FFmpeg/Deno) et pack de modèles IA hors-ligne."
-          gh release upload "$TAG" "$ARCHIVE" -R "${{ github.repository }}" --clobber
+          if gh release download v0.2.4 -R "${{ github.repository }}" -p "ngom-models-0.2.4.tar.gz" -O "$ARCHIVE" 2>/dev/null; then
+            ls -lh "$ARCHIVE"
+            gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || gh release create "$TAG" -R "${{ github.repository }}" --title "Ngom Desktop $TAG" --notes "Installateurs Ngom Desktop (Tauri 2 + Nuxt 4 + API Rust + Worker IA + FFmpeg/Deno) et pack de modèles IA hors-ligne."
+            gh release upload "$TAG" "$ARCHIVE" -R "${{ github.repository }}" --clobber
+          else
+            echo "No v0.2.4 models pack found in ${{ github.repository }}, skipping."
+          fi

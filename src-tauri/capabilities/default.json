@@ -5,6 +5,10 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "shell:default"
+    "shell:default",
+    "opener:default",
+    "dialog:default",
+    "notification:default",
+    "log:default"
   ]
 }

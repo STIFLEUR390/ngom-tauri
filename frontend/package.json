@@ -13,6 +13,9 @@
   "dependencies": {
     "@nuxt/ui": "^4.0.0",
     "@sentry/nuxt": "^11.29.0",
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-log": "^2.2.0",
+    "@tauri-apps/plugin-opener": "^2.2.0",
     "nuxt": "^4.0.0"
   }
 }

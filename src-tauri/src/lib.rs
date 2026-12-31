@@ -286,8 +286,24 @@ pub fn run() {
         )
         .try_init();
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
+    let app = builder
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -296,6 +312,30 @@ pub fn run() {
             let media_dir = data_dir.join("media");
             let sqlite_path = data_dir.join("ngom.db");
             let _ = std::fs::create_dir_all(&media_dir);
+
+            // Share resources/bin ffmpeg/ffprobe with story-core if present
+            if let Ok(res_dir) = app.path().resource_dir() {
+                let bin_dir = res_dir.join("bin");
+                let exe_suffix = std::env::consts::EXE_SUFFIX;
+                let ffmpeg_res = bin_dir.join(format!("ffmpeg{exe_suffix}"));
+                let ffprobe_res = bin_dir.join(format!("ffprobe{exe_suffix}"));
+                if ffmpeg_res.is_file() && std::env::var_os("STORY_CREATOR_FFMPEG_PATH").is_none() {
+                    unsafe {
+                        std::env::set_var("STORY_CREATOR_FFMPEG_PATH", &ffmpeg_res);
+                    }
+                }
+                if ffprobe_res.is_file() && std::env::var_os("STORY_CREATOR_FFPROBE_PATH").is_none() {
+                    unsafe {
+                        std::env::set_var("STORY_CREATOR_FFPROBE_PATH", &ffprobe_res);
+                    }
+                }
+            }
+
+            // Initialize Story Creator backend sharing the same app_data_dir
+            if let Err(err) = story_core::setup_story_creator(app, data_dir.clone()) {
+                error!("Failed to initialize Story Creator backend: {}", err);
+                return Err(err);
+            }
 
             let worker_url = std::env::var("NGOM_WORKER_URL")
                 .or_else(|_| std::env::var("WORKER_URL"))
@@ -368,7 +408,138 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_desktop_info])
+        .invoke_handler(tauri::generate_handler![
+            get_desktop_info,
+            story_core::commands::projects::projects_list,
+            story_core::commands::projects::projects_overview,
+            story_core::commands::projects::project_get,
+            story_core::commands::projects::project_create,
+            story_core::commands::projects::project_update,
+            story_core::commands::projects::project_delete,
+            story_core::commands::projects::project_duplicate,
+            story_core::commands::projects::project_export_zip,
+            story_core::commands::projects::project_import_zip,
+            story_core::commands::projects::project_cleanup_orphans,
+            story_core::commands::projects::project_set_provider,
+            story_core::commands::projects::project_set_archived,
+            story_core::commands::security::open_external_url,
+            story_core::commands::dialog::dialog_pick_file,
+            story_core::commands::dialog::dialog_pick_text_file,
+            story_core::commands::dialog::dialog_pick_lexicon_file,
+            story_core::commands::dialog::dialog_save_file,
+            story_core::commands::notifications::notification_permission,
+            story_core::commands::notifications::notification_request_permission,
+            story_core::commands::notifications::notification_send,
+            story_core::commands::updater::update_check,
+            story_core::commands::updater::update_install,
+            story_core::commands::jobs::jobs_list,
+            story_core::commands::jobs::job_get,
+            story_core::commands::jobs::job_logs,
+            story_core::commands::jobs::job_cancel,
+            story_core::commands::jobs::job_retry,
+            story_core::commands::settings::settings_get,
+            story_core::commands::settings::settings_set,
+            story_core::commands::settings::settings_delete,
+            story_core::commands::settings::settings_binaries_diagnostic,
+            story_core::commands::settings::settings_system_diagnostic,
+            story_core::commands::settings::settings_preview_cache_file,
+            story_core::commands::settings::settings_set_binary_path,
+            story_core::commands::providers::providers_list,
+            story_core::commands::providers::provider_get,
+            story_core::commands::providers::provider_create,
+            story_core::commands::providers::provider_update,
+            story_core::commands::providers::provider_delete,
+            story_core::commands::providers::provider_set_default,
+            story_core::commands::providers::provider_set_api_key,
+            story_core::commands::providers::provider_delete_api_key,
+            story_core::commands::providers::provider_test_connection,
+            story_core::commands::providers::provider_list_models,
+            story_core::commands::providers::provider_generate_text,
+            story_core::commands::styles::style_presets_list,
+            story_core::commands::styles::style_preset_get,
+            story_core::commands::styles::style_preset_create,
+            story_core::commands::styles::style_preset_update,
+            story_core::commands::styles::style_preset_delete,
+            story_core::commands::styles::locations_list,
+            story_core::commands::styles::location_create,
+            story_core::commands::styles::location_update,
+            story_core::commands::styles::location_delete,
+            story_core::commands::styles::prompt_build_image,
+            story_core::commands::media::voice_profiles_list,
+            story_core::commands::media::voice_profile_create,
+            story_core::commands::media::voice_profile_update,
+            story_core::commands::media::voice_profile_delete,
+            story_core::commands::media::tts_list_voices,
+            story_core::commands::media::media_synthesize_speech,
+            story_core::commands::media::media_generate_images,
+            story_core::commands::bible::project_bible_get,
+            story_core::commands::bible::project_bible_update,
+            story_core::commands::bible::characters_list,
+            story_core::commands::bible::character_create,
+            story_core::commands::bible::character_update,
+            story_core::commands::bible::character_delete,
+            story_core::commands::script::script_get,
+            story_core::commands::script::script_split_text,
+            story_core::commands::script::episode_update,
+            story_core::commands::script::episodes_reorder,
+            story_core::commands::script::scene_create,
+            story_core::commands::script::scene_update,
+            story_core::commands::script::scene_delete,
+            story_core::commands::script::scenes_reorder,
+            story_core::commands::script::line_create,
+            story_core::commands::script::line_update,
+            story_core::commands::script::line_delete,
+            story_core::commands::script::lines_reorder,
+            story_core::commands::script::line_regenerate,
+            story_core::commands::storyboard::storyboard_get,
+            story_core::commands::storyboard::storyboard_generate,
+            story_core::commands::storyboard::storyboard_update_shot,
+            story_core::commands::storyboard::storyboard_regenerate_prompt,
+            story_core::commands::storyboard::storyboard_regenerate_image,
+            story_core::commands::library::media_list,
+            story_core::commands::library::media_import_file,
+            story_core::commands::library::media_delete,
+            story_core::commands::library::media_set_favorite,
+            story_core::commands::library::media_preview,
+            story_core::commands::library::media_replace_shot_image,
+            story_core::commands::library::media_replace_scene_image,
+            story_core::commands::local_tts::local_tts_list_voices,
+            story_core::commands::local_tts::local_tts_download_voice,
+            story_core::commands::local_tts::local_tts_cancel_download,
+            story_core::commands::local_tts::local_tts_delete_voice,
+            story_core::commands::voice::voice_get_timings,
+            story_core::commands::voice::voice_generate_episode,
+            story_core::commands::voice::voice_regenerate_line,
+            story_core::commands::pronunciation::pronunciation_rules_list,
+            story_core::commands::pronunciation::pronunciation_rule_save,
+            story_core::commands::pronunciation::pronunciation_rule_delete,
+            story_core::commands::pronunciation::pronunciation_rules_seed,
+            story_core::commands::pronunciation::pronunciation_preview,
+            story_core::commands::pronunciation::pronunciation_synthesize_preview,
+            story_core::commands::pronunciation::pronunciation_lexicon_export,
+            story_core::commands::pronunciation::pronunciation_lexicon_export_file,
+            story_core::commands::pronunciation::pronunciation_lexicon_import,
+            story_core::commands::production::storyboard_generate_episode_images,
+            story_core::commands::review::review_update_shot,
+            story_core::commands::review::review_generate_contact_sheet,
+            story_core::commands::soundtrack::soundtrack_get,
+            story_core::commands::soundtrack::soundtrack_update,
+            story_core::commands::soundtrack::soundtrack_import_music,
+            story_core::commands::soundtrack::soundtrack_preview,
+            story_core::commands::soundtrack::soundtrack_mix,
+            story_core::commands::platform::platform_presets_list,
+            story_core::commands::platform::platform_preset_get,
+            story_core::commands::platform::animation_presets_list,
+            story_core::commands::platform::project_animation_get,
+            story_core::commands::platform::project_animation_update,
+            story_core::commands::subtitles::subtitle_style_get,
+            story_core::commands::subtitles::subtitle_style_update,
+            story_core::commands::subtitles::subtitle_fonts_list,
+            story_core::commands::subtitles::subtitles_generate,
+            story_core::commands::render::render_start,
+            story_core::commands::render::render_preview,
+            story_core::commands::render::render_validate,
+        ])
         .build(tauri::generate_context!())
         .expect("error while building Ngom Desktop Tauri application");
 
