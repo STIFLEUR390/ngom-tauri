@@ -1,0 +1,15 @@
+{
+  "name": "ngom-tauri",
+  "version": "0.2.5",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "frontend:install": "npm --prefix frontend ci",
+    "frontend:generate": "npm --prefix frontend run generate"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

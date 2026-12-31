@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ngom — Cookies Sync</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 320px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+    }
+    h1 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 999px; background: #10b981; display: inline-block; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 12px;
+      margin-bottom: 12px;
+      line-height: 1.5;
+    }
+    .muted { color: #94a3b8; }
+    .url { word-break: break-all; color: #38bdf8; }
+    .actions { display: flex; gap: 8px; }
+    button {
+      flex: 1;
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #syncBtn { background: #10b981; color: #052e16; }
+    #syncBtn:disabled { opacity: 0.6; cursor: wait; }
+    #optionsBtn { background: #334155; color: #f8fafc; flex: 0 0 auto; }
+    .status { margin-top: 10px; font-size: 12px; min-height: 16px; }
+    .ok { color: #34d399; }
+    .err { color: #f87171; }
+  </style>
+</head>
+<body>
+  <h1><span class="dot"></span> Ngom — YouTube Cookies</h1>
+  <div class="card">
+    <div><span class="muted">API :</span> <span id="apiUrlLabel" class="url">Non configurée</span></div>
+    <div><span class="muted">Dernière synchro :</span> <span id="lastSyncLabel">Jamais</span></div>
+  </div>
+  <div class="actions">
+    <button id="syncBtn" type="button">Synchroniser maintenant</button>
+    <button id="optionsBtn" type="button">Options</button>
+  </div>
+  <div id="statusMsg" class="status"></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

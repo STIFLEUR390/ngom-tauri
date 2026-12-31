@@ -1,0 +1,27 @@
+# Dependencies & Build artifacts
+node_modules/
+.nuxt/
+.output/
+dist/
+target/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Environment & Secrets
+.env
+*.local
+
+# Runtime Media & Model Caches
+data/
+models/
+*.wav
+*.mp4
+*.mkv
+*.srt
+*.vtt
+
+# Tauri
+src-tauri/target/
+node_modules/

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Options — Ngom YouTube Cookies Sync</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      max-width: 520px;
+    }
+    h1 { font-size: 18px; margin: 0 0 16px; }
+    .field { margin-bottom: 14px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    input[type="url"], select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+      font-size: 13px;
+    }
+    .checkbox-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+    .hint { font-size: 12px; color: #94a3b8; margin-top: 4px; }
+    button {
+      background: #10b981;
+      color: #052e16;
+      border: 0;
+      border-radius: 6px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .status { margin-top: 12px; font-size: 13px; min-height: 18px; }
+    .ok { color: #34d399; }
+    .err { color: #f87171; }
+  </style>
+</head>
+<body>
+  <h1>Configuration — Ngom Cookies Sync</h1>
+  <form id="optionsForm">
+    <div class="field">
+      <label for="apiUrl">URL de l'API Ngom</label>
+      <input
+        id="apiUrl"
+        type="url"
+        placeholder="https://api.ngom.example.com ou http://localhost:8080"
+        required
+      >
+      <div class="hint">URL publique ou locale de votre backend Rust Ngom (sans slash final).</div>
+    </div>
+
+    <div class="field">
+      <label class="checkbox-row">
+        <input id="autoSync" type="checkbox">
+        <span>Activer la synchronisation automatique en arrière-plan</span>
+      </label>
+    </div>
+
+    <div class="field">
+      <label for="intervalHours">Fréquence de synchronisation</label>
+      <select id="intervalHours">
+        <option value="1">Toutes les heures</option>
+        <option value="6">Toutes les 6 heures</option>
+        <option value="12">Toutes les 12 heures</option>
+        <option value="24">Toutes les 24 heures</option>
+      </select>
+    </div>
+
+    <button id="saveBtn" type="submit">Enregistrer et tester la connexion</button>
+    <div id="statusMsg" class="status"></div>
+  </form>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

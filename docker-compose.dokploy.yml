@@ -1,0 +1,193 @@
+# =============================================================================
+# Ngom — Docker Compose pour déploiement sur Dokploy (Traefik + dokploy-network)
+# =============================================================================
+# Règles Dokploy respectées :
+# - Aucun `container_name` (pour préserver les logs et métriques Dokploy)
+# - `expose` au lieu de `ports` hôte (évite les conflits avec Traefik)
+# - Réseau externe `dokploy-network` + labels Traefik (HTTPS Let's Encrypt)
+# =============================================================================
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    networks:
+      - ngom-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    image: ${DOCKER_HUB_NAMESPACE:-devmaster2023}/ngom-worker:latest
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - MEDIA_DIR=/data/media
+      - WORKER_CONCURRENCY=${WORKER_CONCURRENCY:-1}
+      - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
+      - MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
+      - TRANSLATION_PROVIDER=${TRANSLATION_PROVIDER:-local}
+      - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://ollama:11434/v1}
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-llama3.2:3b}
+      - LOCAL_LLM_API_KEY=${LOCAL_LLM_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/auto}
+      - OPENROUTER_SITE_URL=${OPENROUTER_SITE_URL:-https://github.com/RoyalDigital16/ngom}
+      - OPENROUTER_APP_TITLE=${OPENROUTER_APP_TITLE:-Ngom}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - DEEPL_API_KEY=${DEEPL_API_KEY:-}
+      - WHISPER_MODEL=${WHISPER_MODEL:-small}
+      - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
+      - DEMUCS_MODEL=${DEMUCS_MODEL:-htdemucs}
+      - TTS_ENGINE=${TTS_ENGINE:-neutts}
+      - NEUTTS_MODEL=${NEUTTS_MODEL:-neuphonic/neutts-mini-1}
+      - KOKORO_MODEL_PATH=${KOKORO_MODEL_PATH:-/root/.cache/kokoro/kokoro-v1.0.onnx}
+      - KOKORO_VOICES_PATH=${KOKORO_VOICES_PATH:-/root/.cache/kokoro/voices-v1.0.bin}
+      - KOKORO_VOICE=${KOKORO_VOICE:-ff_siwis}
+      - HF_TOKEN=${HF_TOKEN:-}
+      - PRONUNCIATION_LEXICON_PATH=${PRONUNCIATION_LEXICON_PATH:-}
+      - MAX_SPEEDUP_RATIO=${MAX_SPEEDUP_RATIO:-1.30}
+      - DUCKING_DB=${DUCKING_DB:--3.0}
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - SENTRY_ENVIRONMENT=${SENTRY_ENVIRONMENT:-production}
+    volumes:
+      - media_data:/data/media
+      - model_cache:/root/.cache
+    expose:
+      - "8000"
+    networks:
+      - ngom-internal
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      update_config:
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+        monitor: 30s
+        order: start-first
+      rollback_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first
+
+  api:
+    image: ${DOCKER_HUB_NAMESPACE:-devmaster2023}/ngom-api:latest
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - PORT=8080
+      - MEDIA_DIR=/data/media
+      - SQLITE_PATH=${SQLITE_PATH:-/data/media/ngom.db}
+      - WORKER_URL=http://worker:8000
+      - WORKER_URLS=${WORKER_URLS:-http://worker:8000}
+      - MAX_CONCURRENT_JOBS=${MAX_CONCURRENT_JOBS:-1}
+      - ALLOW_PRIVATE_URLS=${ALLOW_PRIVATE_URLS:-true}
+      - REDIS_URL=redis://redis:6379
+      - TRANSLATION_PROVIDER=${TRANSLATION_PROVIDER:-local}
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - SENTRY_ENVIRONMENT=${SENTRY_ENVIRONMENT:-production}
+    volumes:
+      - media_data:/data/media
+    expose:
+      - "8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      worker:
+        condition: service_healthy
+    networks:
+      - ngom-internal
+      - dokploy-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      update_config:
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+        monitor: 20s
+        order: start-first
+      rollback_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ngom-api.rule=Host(`${API_DOMAIN:-api.ngom.example.com}`)"
+      - "traefik.http.routers.ngom-api.entrypoints=websecure"
+      - "traefik.http.routers.ngom-api.tls.certResolver=letsencrypt"
+      - "traefik.http.services.ngom-api.loadbalancer.server.port=8080"
+
+  frontend:
+    image: ${DOCKER_HUB_NAMESPACE:-devmaster2023}/ngom-frontend:latest
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - NUXT_PUBLIC_API_BASE=${NUXT_PUBLIC_API_BASE:-https://api.ngom.example.com}
+      - NUXT_API_INTERNAL=http://api:8080
+      - NUXT_PUBLIC_SENTRY_DSN=${NUXT_PUBLIC_SENTRY_DSN:-${SENTRY_DSN:-}}
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - SENTRY_ENVIRONMENT=${SENTRY_ENVIRONMENT:-production}
+    expose:
+      - "3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - dokploy-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      update_config:
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+        monitor: 20s
+        order: start-first
+      rollback_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ngom-frontend.rule=Host(`${FRONTEND_DOMAIN:-ngom.example.com}`)"
+      - "traefik.http.routers.ngom-frontend.entrypoints=websecure"
+      - "traefik.http.routers.ngom-frontend.tls.certResolver=letsencrypt"
+      - "traefik.http.services.ngom-frontend.loadbalancer.server.port=3000"
+
+volumes:
+  media_data:
+  model_cache:
+  redis_data:
+
+networks:
+  ngom-internal:
+    driver: bridge
+  dokploy-network:
+    external: true

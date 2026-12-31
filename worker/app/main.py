@@ -1,0 +1,266 @@
+import logging
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from app.config import settings
+from app.pipeline.ingest import ingest_media
+from app.pipeline.separate import separate_vocals_and_music
+from app.pipeline.transcribe import transcribe_and_diarize, get_whisper
+from app.pipeline.translate import translate_segments
+from app.pipeline.tts_kokoro import synthesize_segments_with_kokoro
+from app.pipeline.tts_neutts import synthesize_segments_with_neutts
+from app.pipeline.mix import time_stretch_and_mix
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+if settings.sentry_dsn:
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.fastapi import FastApiIntegration
+        from sentry_sdk.integrations.logging import LoggingIntegration
+
+        sentry_sdk.init(
+            dsn=settings.sentry_dsn,
+            environment=settings.sentry_environment,
+            traces_sample_rate=settings.sentry_traces_sample_rate,
+            integrations=[
+                FastApiIntegration(),
+                LoggingIntegration(
+                    level=logging.INFO,
+                    breadcrumb_level=logging.INFO,
+                    event_level=logging.ERROR,
+                ),
+            ],
+        )
+        logger.info("Sentry initialized for worker (env=%s)", settings.sentry_environment)
+    except ImportError:
+        logger.warning("SENTRY_DSN is set but sentry-sdk is not installed.")
+
+app = FastAPI(title="Ngom CPU AI Worker", version="0.2.0")
+
+
+class AnalyzeRequest(BaseModel):
+    job_id: str
+    source_url: Optional[str] = None
+    video_path: Optional[str] = None
+    subtitle_path: Optional[str] = None
+    cookies_path: Optional[str] = None
+    user_agent: Optional[str] = None
+    source_lang: str = "auto"
+    target_lang: str = "fr"
+    translation_provider: str = "local"
+    subtitles_already_translated: bool = False
+    llm_base_url: Optional[str] = None
+    llm_model: Optional[str] = None
+    api_key: Optional[str] = None
+    hf_token: Optional[str] = None
+
+
+class SynthesizeRequest(BaseModel):
+    job_id: str
+    target_lang: str
+    speakers: list[dict]
+    segments: list[dict]
+    tts_engine: Optional[str] = None
+    neutts_model: Optional[str] = None
+    kokoro_voice: Optional[str] = None
+    max_speedup_ratio: Optional[float] = None
+    ducking_db: Optional[float] = None
+    burn_subtitles: bool = False
+    pronunciation_lexicon: Optional[dict[str, str]] = None
+
+
+class RegenerateSegmentRequest(BaseModel):
+    job_id: str
+    target_lang: str = "fr"
+    speakers: list[dict]
+    segment: dict
+    tts_engine: Optional[str] = None
+    neutts_model: Optional[str] = None
+    kokoro_voice: Optional[str] = None
+    pronunciation_lexicon: Optional[dict[str, str]] = None
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "ngom-worker-cpu"}
+
+
+class WarmupRequest(BaseModel):
+    tts_engine: Optional[str] = None
+    neutts_model: Optional[str] = None
+
+
+@app.post("/warmup")
+def warmup(req: Optional[WarmupRequest] = None):
+    engine = ((req.tts_engine if req else None) or settings.tts_engine or "neutts").lower()
+    result: dict[str, Optional[str]] = {"whisper": None}
+    try:
+        get_whisper()
+        result["whisper"] = "ok"
+    except Exception as exc:
+        result["whisper"] = f"error: {exc}"
+
+    if engine in ("neutts", "all"):
+        try:
+            from app.pipeline.tts_neutts import get_neutts_engine
+
+            get_neutts_engine(req.neutts_model if req else None)
+            result["neutts"] = "ok"
+        except Exception as exc:
+            result["neutts"] = f"error: {exc}"
+
+    if engine in ("kokoro", "all"):
+        try:
+            from app.pipeline.tts_kokoro import get_kokoro_engine
+
+            get_kokoro_engine()
+            result["kokoro"] = "ok"
+        except Exception as exc:
+            result["kokoro"] = f"error: {exc}"
+
+    status = "ok" if all(v == "ok" for v in result.values()) else "partial"
+    return {"status": status, "details": result}
+
+
+def _safe_job_dir(job_id: str) -> Path:
+    if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id:
+        raise HTTPException(status_code=400, detail="Invalid job_id")
+    base = Path(settings.media_dir).resolve()
+    job_dir = (base / job_id).resolve()
+    if not job_dir.is_relative_to(base) or job_dir == base:
+        raise HTTPException(status_code=400, detail="Invalid job_id path")
+    return job_dir
+
+
+@app.post("/analyze")
+def analyze(req: AnalyzeRequest):
+    job_dir = _safe_job_dir(req.job_id)
+    try:
+        video_path, audio_wav, existing_subs = ingest_media(
+            job_dir=job_dir,
+            source_url=req.source_url,
+            video_path=req.video_path,
+            subtitle_path=req.subtitle_path,
+            cookies_path=req.cookies_path,
+            user_agent=req.user_agent,
+        )
+        vocals_wav, _accompaniment_wav = separate_vocals_and_music(job_dir, audio_wav)
+        speakers, segments = transcribe_and_diarize(
+            job_dir=job_dir,
+            vocals_wav=vocals_wav,
+            source_lang=req.source_lang,
+            existing_subtitles=existing_subs,
+            hf_token=req.hf_token,
+        )
+        if req.subtitles_already_translated and existing_subs:
+            for seg in segments:
+                seg["translated_text"] = seg["original_text"]
+        else:
+            segments = translate_segments(
+                segments=segments,
+                source_lang=req.source_lang,
+                target_lang=req.target_lang,
+                provider=req.translation_provider,
+                llm_base_url=req.llm_base_url,
+                llm_model=req.llm_model,
+                api_key=req.api_key,
+            )
+        return {
+            "speakers": speakers,
+            "segments": segments,
+            "original_video_rel": video_path.name,
+        }
+    except Exception as exc:
+        logging.exception("Analyze pipeline failed for job %s", req.job_id)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/synthesize")
+def synthesize(req: SynthesizeRequest):
+    job_dir = _safe_job_dir(req.job_id)
+    try:
+        original_video = job_dir / "original.mp4"
+        accompaniment_wav = (
+            job_dir / "separated" / settings.demucs_model / "audio" / "no_vocals.wav"
+        )
+
+        if not original_video.exists() or not accompaniment_wav.exists():
+            raise FileNotFoundError("Missing analyzed media artifacts for synthesis.")
+
+        engine = (req.tts_engine or settings.tts_engine).lower().strip()
+        if engine == "kokoro":
+            synthesize_segments_with_kokoro(
+                job_dir=job_dir,
+                segments=req.segments,
+                target_lang=req.target_lang,
+                voice=req.kokoro_voice,
+                pronunciation_lexicon=req.pronunciation_lexicon,
+            )
+        else:
+            synthesize_segments_with_neutts(
+                job_dir=job_dir,
+                speakers=req.speakers,
+                segments=req.segments,
+                neutts_model=req.neutts_model,
+                target_lang=req.target_lang,
+                pronunciation_lexicon=req.pronunciation_lexicon,
+            )
+
+        dubbed_video, mixed_wav, srt_path, updated_segments = time_stretch_and_mix(
+            job_dir=job_dir,
+            original_video=original_video,
+            accompaniment_wav=accompaniment_wav,
+            segments=req.segments,
+            max_speedup_ratio=req.max_speedup_ratio,
+            ducking_db=req.ducking_db,
+            burn_subtitles=req.burn_subtitles,
+        )
+        return {
+            "dubbed_video_rel": dubbed_video.name,
+            "audio_wav_rel": mixed_wav.name,
+            "subtitle_srt_rel": srt_path.name,
+            "segments": updated_segments,
+        }
+    except Exception as exc:
+        logging.exception("Synthesize pipeline failed for job %s", req.job_id)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/regenerate_segment")
+def regenerate_segment(req: RegenerateSegmentRequest):
+    job_dir = _safe_job_dir(req.job_id)
+    try:
+        engine = (req.tts_engine or settings.tts_engine).lower().strip()
+        if engine == "kokoro":
+            paths = synthesize_segments_with_kokoro(
+                job_dir=job_dir,
+                segments=[req.segment],
+                target_lang=req.target_lang,
+                voice=req.kokoro_voice,
+                pronunciation_lexicon=req.pronunciation_lexicon,
+            )
+        else:
+            paths = synthesize_segments_with_neutts(
+                job_dir=job_dir,
+                speakers=req.speakers,
+                segments=[req.segment],
+                neutts_model=req.neutts_model,
+                target_lang=req.target_lang,
+                pronunciation_lexicon=req.pronunciation_lexicon,
+            )
+
+        if not paths:
+            raise ValueError("Empty text; no audio generated.")
+        rel_path = paths[0].relative_to(job_dir).as_posix()
+        return {
+            "segment_id": req.segment["id"],
+            "audio_rel": rel_path,
+        }
+    except Exception as exc:
+        logging.exception("Segment regeneration failed for job %s", req.job_id)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
