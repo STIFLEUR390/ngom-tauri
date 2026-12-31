@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from app.config import settings
 from app.pipeline.ingest import ingest_media
 from app.pipeline.separate import separate_vocals_and_music
-from app.pipeline.transcribe import transcribe_and_diarize, get_whisper
+from app.pipeline.transcribe import transcribe_and_diarize
 from app.pipeline.translate import translate_segments
 from app.pipeline.tts_kokoro import synthesize_segments_with_kokoro
 from app.pipeline.tts_neutts import (
@@ -114,12 +114,7 @@ class WarmupRequest(BaseModel):
 @app.post("/warmup")
 def warmup(req: Optional[WarmupRequest] = None):
     engine = ((req.tts_engine if req else None) or settings.tts_engine or "neutts").lower()
-    result: dict[str, Optional[str]] = {"whisper": None}
-    try:
-        get_whisper()
-        result["whisper"] = "ok"
-    except Exception as exc:
-        result["whisper"] = f"error: {exc}"
+    result: dict[str, Optional[str]] = {"asr": "tinyasr"}
 
     if engine in ("neutts", "all"):
         try:

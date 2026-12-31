@@ -1,46 +1,15 @@
 import logging
-import threading
+import os
 from pathlib import Path
 from typing import Optional
 
+import httpx
 import soundfile as sf
 import numpy as np
-
-# Compatibility shim: some PyAV builds do not accept metadata_errors kwarg used by faster-whisper.
-try:
-    import av
-    _av_open = av.open
-    def _av_open_compat(*args, **kwargs):
-        kwargs.pop("metadata_errors", None)
-        return _av_open(*args, **kwargs)
-    av.open = _av_open_compat
-except Exception:
-    pass
-
-from faster_whisper import WhisperModel
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
-_whisper_instance: Optional[WhisperModel] = None
-_whisper_lock = threading.Lock()
-
-
-def get_whisper() -> WhisperModel:
-    global _whisper_instance
-    with _whisper_lock:
-        if _whisper_instance is None:
-            logger.info(
-                "Loading faster-whisper model=%s compute_type=%s on CPU",
-                settings.whisper_model,
-                settings.whisper_compute_type,
-            )
-            _whisper_instance = WhisperModel(
-                settings.whisper_model,
-                device="cpu",
-                compute_type=settings.whisper_compute_type,
-            )
-        return _whisper_instance
 
 
 def transcribe_and_diarize(
@@ -51,7 +20,7 @@ def transcribe_and_diarize(
     hf_token: Optional[str] = None,
 ) -> tuple[list[dict], list[dict]]:
     """
-    1. Transcribe clean vocals with faster-whisper (unless subtitles were provided).
+    1. Transcribe clean vocals with tinyasr via ngom-api /internal/asr (unless subtitles were provided).
     2. Diarize speakers using pyannote.audio (if HF_TOKEN is configured) or pause-based turn clustering.
     3. Extract a clean 5-15s reference WAV + transcript per speaker for NeuTTS cloning.
     Returns: (speakers_list, segments_list)
@@ -59,28 +28,24 @@ def transcribe_and_diarize(
     if existing_subtitles:
         segments = existing_subtitles
     else:
-        model = get_whisper()
-        lang_arg = None if source_lang == "auto" else source_lang
-        segments = []
-        with _whisper_lock:
-            raw_segments, info = model.transcribe(
-                str(vocals_wav),
-                language=lang_arg,
-                vad_filter=True,
-                word_timestamps=True,
-                hallucination_silence_threshold=2.0,
+        api_base = os.getenv("NGOM_API_URL", "http://127.0.0.1:8080").rstrip("/")
+        resp = httpx.post(
+            f"{api_base}/internal/asr",
+            json={"audio_path": str(vocals_wav), "source_lang": source_lang},
+            timeout=600.0,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"tinyasr /internal/asr failed ({resp.status_code}): {resp.text[:500]}"
             )
-            for idx, seg in enumerate(raw_segments):
-                text = seg.text.strip()
-                if not text:
-                    continue
-                segments.append({
-                    "id": idx,
-                    "start": round(float(seg.start), 3),
-                    "end": round(float(seg.end), 3),
-                    "speaker_id": "SPEAKER_00",
-                    "original_text": text,
-                })
+        data = resp.json()
+        segments = data.get("segments") or []
+        logger.info(
+            "tinyasr transcribed %d segments (lang=%s, model=%s)",
+            len(segments),
+            data.get("language"),
+            data.get("model"),
+        )
 
     # Speaker diarization (pyannote if HF_TOKEN is set, otherwise lightweight acoustic clustering)
     diarize_turns = _run_diarization(vocals_wav, hf_token=hf_token)

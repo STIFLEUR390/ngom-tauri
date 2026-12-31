@@ -4,7 +4,6 @@ pydantic==2.10.4
 httpx==0.28.1
 yt-dlp[default]>=2025.1.15
 yt-dlp-ejs>=0.3.2
-faster-whisper>=1.1.0
 demucs>=4.0.1
 soundfile>=0.13.1
 numpy>=1.26.4

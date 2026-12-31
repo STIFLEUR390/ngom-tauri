@@ -79,6 +79,7 @@ fn apply_models_env_vars(models_dir: &Path) {
     let xdg_cache = models_dir.join("cache");
     let kokoro_model = models_dir.join("kokoro").join("kokoro-v1.0.onnx");
     let kokoro_voices = models_dir.join("kokoro").join("voices-v1.0.bin");
+    let tinyasr_dir = models_dir.join("tinyasr");
     unsafe {
         if hf_home.exists() {
             std::env::set_var("HF_HOME", &hf_home);
@@ -97,6 +98,9 @@ fn apply_models_env_vars(models_dir: &Path) {
         }
         if kokoro_voices.is_file() {
             std::env::set_var("KOKORO_VOICES_PATH", &kokoro_voices);
+        }
+        if tinyasr_dir.exists() {
+            std::env::set_var("TINYASR_MODELS_DIR", &tinyasr_dir);
         }
     }
 }
@@ -148,7 +152,7 @@ fn extract_models_archive(archive_path: &Path, data_dir: &Path) -> Result<(), St
             return Err("L'extraction tar.gz du pack de modèles a échoué".to_string());
         }
         // If archive didn't contain a top-level "models/" folder, check common subdirs
-        for sub in ["kokoro", "huggingface", "torch", "cache"] {
+        for sub in ["kokoro", "huggingface", "torch", "cache", "tinyasr"] {
             let direct = data_dir.join(sub);
             let target = models_dir.join(sub);
             if direct.exists() && !target.exists() {

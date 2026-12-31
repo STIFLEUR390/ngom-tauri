@@ -1,3 +1,4 @@
+pub mod asr;
 pub mod config;
 pub mod db;
 pub mod models;
@@ -30,6 +31,7 @@ pub async fn start_server(config: AppConfig, bind_ip: [u8; 4]) -> anyhow::Result
 
     let app = Router::new()
         .route("/health", get(routes::health))
+        .route("/internal/asr", post(asr::transcribe_handler))
         .route("/api/jobs", get(routes::list_jobs).post(routes::create_job))
         .route(
             "/api/jobs/:id",

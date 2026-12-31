@@ -57,7 +57,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r worker/requirements.txt
-          python -m pip install neutts pyinstaller
+          python -m pip install git+https://github.com/neuphonic/neutts.git pyinstaller
 
       - name: Bundle CLI tools (deno + ffmpeg) into src-tauri/resources/bin
         shell: bash
@@ -144,20 +144,56 @@ jobs:
     needs: [publish-tauri]
     runs-on: ubuntu-24.04
     steps:
-      - name: Copy AI models pack from v0.2.4 release
+      - uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install audio system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y espeak-ng libsndfile1
+
+      - name: Install worker dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r worker/requirements.txt
+          python -m pip install git+https://github.com/neuphonic/neutts.git
+
+      - name: Regenerate AI models pack (Kokoro, NeuTTS, Demucs, Pyannote, TinyASR)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          VERSION="${VERSION:-0.2.6}"
-          TAG="${GITHUB_REF_NAME:-v0.2.6}"
+          VERSION="${VERSION:-0.2.8}"
+          TAG="${GITHUB_REF_NAME:-v0.2.8}"
           ARCHIVE="ngom-models-${VERSION}.tar.gz"
-          if gh release download v0.2.4 -R "${{ github.repository }}" -p "ngom-models-0.2.4.tar.gz" -O "$ARCHIVE" 2>/dev/null \
-             || gh release download v0.2.4 -R "RoyalDigital16/ngom-tauri" -p "ngom-models-0.2.4.tar.gz" -O "$ARCHIVE" 2>/dev/null; then
-            ls -lh "$ARCHIVE"
-            gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || gh release create "$TAG" -R "${{ github.repository }}" --title "Ngom Desktop $TAG" --notes "Installateurs Ngom Desktop (Tauri 2 + Nuxt 4 + API Rust + Worker IA + FFmpeg/Deno) et pack de modèles IA hors-ligne."
-            gh release upload "$TAG" "$ARCHIVE" -R "${{ github.repository }}" --clobber
-          else
-            echo "No v0.2.4 models pack found, skipping."
-          fi
+          PACK_ROOT="${RUNNER_TEMP}/models_pack"
+          MODELS_DIR="${PACK_ROOT}/models"
+          mkdir -p "${MODELS_DIR}/kokoro" "${MODELS_DIR}/huggingface" "${MODELS_DIR}/torch" "${MODELS_DIR}/cache/matplotlib" "${MODELS_DIR}/tinyasr"
+
+          export HF_HOME="${MODELS_DIR}/huggingface"
+          export TORCH_HOME="${MODELS_DIR}/torch"
+          export MPLCONFIGDIR="${MODELS_DIR}/cache/matplotlib"
+          export KOKORO_MODEL_PATH="${MODELS_DIR}/kokoro/kokoro-v1.0.onnx"
+          export KOKORO_VOICES_PATH="${MODELS_DIR}/kokoro/voices-v1.0.bin"
+          export PYTHONPATH="${PWD}/worker"
+
+          python worker/scripts/preload_models.py
+
+          TINYASR_BASE="https://raw.githubusercontent.com/dkaraush/tinyasr/main/models"
+          for asset in silero_vad.onnx tinylid.bin fr-de.tzf en-es-it-pt.tzf zh.tzf ja.tzf hi-mr-ur.tzf; do
+            echo "Downloading TinyASR model: ${asset}"
+            curl -fsSL "${TINYASR_BASE}/${asset}.gz" | gunzip -c > "${MODELS_DIR}/tinyasr/${asset}"
+          done
+
+          ls -lh "${MODELS_DIR}/kokoro" "${MODELS_DIR}/tinyasr" "${MODELS_DIR}/huggingface/hub"
+          tar -C "${PACK_ROOT}" -czf "${ARCHIVE}" models
+          ls -lh "${ARCHIVE}"
+
+          gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || gh release create "$TAG" -R "${{ github.repository }}" --title "Ngom Desktop $TAG" --notes "Installateurs Ngom Desktop (Tauri 2 + Nuxt 4 + API Rust + Worker IA + TinyASR + FFmpeg/Deno) et pack de modèles IA hors-ligne régénéré."
+          gh release upload "$TAG" "$ARCHIVE" -R "${{ github.repository }}" --clobber

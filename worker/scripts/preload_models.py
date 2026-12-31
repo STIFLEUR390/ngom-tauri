@@ -9,11 +9,6 @@ logger = logging.getLogger("preload_models")
 
 
 def main() -> None:
-    logger.info("1/4 Preloading faster-whisper model...")
-    from app.pipeline.transcribe import get_whisper
-
-    get_whisper()
-
     logger.info("2/4 Preloading Kokoro ONNX model & voices...")
     from app.pipeline.tts_kokoro import get_kokoro_engine
 
