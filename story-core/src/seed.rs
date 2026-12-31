@@ -112,7 +112,7 @@ pub fn seed_defaults(connection: &rusqlite::Connection) -> ApiResult<()> {
             "OpenRouter (secours)",
             "https://openrouter.ai/api/v1",
             "openrouter",
-            r#"{"text":["openrouter/auto"],"image":["google/gemini-2.5-flash-image"],"tts":["fish-audio/s3-pro:free"]}"#,
+            r#"{"text":["deepseek/deepseek-v4-flash","openrouter/auto"],"image":["recraft/recraft-v4.1-flash","google/gemini-2.5-flash-image"],"tts":["fish-audio/s3-pro:free"]}"#,
             r#"{"text":true,"image":true,"tts":true,"vision":true}"#,
             timestamp
         ],

@@ -20,6 +20,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-log = "2"
+tauri-plugin-mcp-bridge = "0.13.3"
 ngom-api = { path = "../api" }
 story-core = { path = "../story-core" }
 tokio = { version = "1", features = ["full"] }
