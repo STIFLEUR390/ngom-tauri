@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" alt="Ngom Studio" width="96" />
+</p>
+
 # Ngom Studio (Tauri 2)
 
-Application desktop **local-first** unifiant deux studios de création vidéo par IA (basée sur [RoyalDigital16/ngom](https://github.com/RoyalDigital16/ngom) et [STIFLEUR390/story-creator](https://github.com/STIFLEUR390/story-creator)) :
+Application desktop **local-first** unifiant deux studios de création vidéo par IA dans un environnement natif unique :
 
 1. **Doublage vidéo IA (`/` et `/jobs/:id`)** : traduction et doublage multi-locuteurs avec clonage vocal, séparation voix/musique, diarisation, édition phonétique par segment et mixage audio.
 2. **Création d’histoires 9:16 (`/stories`, `/stories/wizard`, `/stories/studio`)** : transformation de contes ou récits en épisodes vidéo verticaux (TikTok, YouTube Shorts, Reels) avec bible narrative, découpage LLM, storyboard, voix off locale (Kokoro ONNX / NeuTTS) ou cloud, lexique de prononciation, sous-titres ASS, bande son, rendu FFmpeg et audit QA.
