@@ -178,3 +178,39 @@ def synthesize_segments_with_neutts(
         output_paths.append(out_path)
 
     return output_paths
+
+
+def synthesize_single_neutts_wav(
+    text: str,
+    out_path: Path,
+    ref_audio_path: Optional[str] = None,
+    ref_text: str = "",
+    target_lang: str = "fr",
+    neutts_model: Optional[str] = None,
+) -> Path:
+    """Synthesize a single WAV file using NeuTTS, optionally cloning a reference audio."""
+    engine = get_neutts_engine(neutts_model)
+    chunks = chunk_text_for_neutts(text)
+    if not chunks:
+        raise ValueError("Empty text; no audio generated.")
+
+    speaker_id: Optional[str] = None
+    if ref_audio_path:
+        ref_p = Path(ref_audio_path)
+        if not ref_p.is_file():
+            raise FileNotFoundError(f"Reference audio not found: {ref_audio_path}")
+        speaker_id = f"clone_{hashlib.sha256(f'{ref_p}|{ref_text}'.encode('utf-8')).hexdigest()[:12]}"
+        with _neutts_lock:
+            engine.add_voice(speaker_id, str(ref_p), ref_text or "Bonjour.")
+
+    lang_code = target_lang.lower().split("-")[0] if target_lang else "fr"
+    audio_parts = []
+    for chunk in chunks:
+        with _neutts_lock:
+            wav = engine.infer(chunk, speaker=speaker_id, language=lang_code)
+        audio_parts.append(np.asarray(wav, dtype=np.float32))
+    combined = np.concatenate(audio_parts) if len(audio_parts) > 1 else audio_parts[0]
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(out_path), combined, engine.sample_rate)
+    return out_path
+

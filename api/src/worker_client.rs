@@ -133,7 +133,7 @@ impl AppState {
         let max_concurrent = config.max_concurrent_jobs.max(1);
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(1800))
+            .timeout(Duration::from_secs(7200))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {

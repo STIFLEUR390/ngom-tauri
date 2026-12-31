@@ -13,6 +13,10 @@ pub fn seed_defaults(connection: &rusqlite::Connection) -> ApiResult<()> {
         "INSERT OR IGNORE INTO provider_configs (id, name, base_url, kind, models_json, capabilities_json, is_default, priority, enabled, created_at, updated_at) VALUES ('local-kokoro', 'TTS local (Kokoro ONNX)', 'local://kokoro', 'local-kokoro', '{\"text\":[],\"image\":[],\"tts\":[\"kokoro\"]}', '{\"text\":false,\"image\":false,\"tts\":true,\"vision\":false}', 0, 0, 1, ?1, ?1)",
         params![timestamp],
     )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO provider_configs (id, name, base_url, kind, models_json, capabilities_json, is_default, priority, enabled, created_at, updated_at) VALUES ('local-neutts', 'Clonage vocal local (NeuTTS)', 'http://127.0.0.1:8000', 'local-neutts', '{\"text\":[],\"image\":[],\"tts\":[\"neutts\"]}', '{\"text\":false,\"image\":false,\"tts\":true,\"vision\":false}', 0, 1, 1, ?1, ?1)",
+        params![timestamp],
+    )?;
     for (id, name, voice, instructions) in [
         (
             "voice-preset-local-siwis",

@@ -32,7 +32,7 @@ const localVoices = ref<LocalTtsVoice[]>([])
 const step = ref(1)
 const sourceText = ref('')
 const selectedStyleId = ref<string | null>(null)
-const selectedPlatformId = ref<string>('tiktok')
+const selectedPlatformId = ref<string>('platform-tiktok')
 const selectedVoiceId = ref<string | null>(null)
 const targetDurationSec = ref(60)
 const animationPreset = ref('ken-burns')
@@ -76,7 +76,7 @@ async function loadProject(id: string) {
     project.value = p
     sourceText.value = p.sourceText ?? ''
     selectedStyleId.value = p.stylePresetId ?? styles.value[0]?.id ?? null
-    selectedPlatformId.value = p.platformPresetId ?? platforms.value[0]?.id ?? 'tiktok'
+    selectedPlatformId.value = p.platformPresetId ?? platforms.value[0]?.id ?? 'platform-tiktok'
     selectedVoiceId.value = p.voiceProfileId ?? localVoices.value.find((v) => v.downloaded)?.id ?? null
 
     const manifest = await getScript(id)
@@ -324,7 +324,7 @@ onMounted(() => {
             class="rounded-lg border border-gray-800 bg-gray-950/60 p-3 text-xs space-y-1"
           >
             <div class="flex items-center justify-between">
-              <span class="font-semibold text-white">Plan #{{ shot.orderIndex + 1 }}</span>
+              <span class="font-semibold text-white">Plan #{{ shot.position }}</span>
               <span class="text-gray-400">{{ (shot.durationMs / 1000).toFixed(1) }} s</span>
             </div>
             <p class="text-gray-400 line-clamp-3">{{ shot.prompt }}</p>

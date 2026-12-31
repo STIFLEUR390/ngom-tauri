@@ -101,10 +101,10 @@ fn validate_kind(value: Option<&str>) -> ApiResult<String> {
     let kind = value.unwrap_or("openai-compatible").trim().to_lowercase();
     if !matches!(
         kind.as_str(),
-        "openai-compatible" | "openrouter" | "local-kokoro" | "local-piper"
+        "openai-compatible" | "openrouter" | "local-kokoro" | "local-piper" | "local-neutts"
     ) {
         return Err(ApiError::validation(
-            "Type de provider inconnu (attendu: openai-compatible, openrouter ou local-kokoro)",
+            "Type de provider inconnu (attendu: openai-compatible, openrouter, local-kokoro ou local-neutts)",
         ));
     }
     Ok(kind)
@@ -441,19 +441,27 @@ pub async fn test_provider_connection(
         tts: validate_model_list(&provider.models.tts, &[]),
     };
 
-    if provider.kind == "local-kokoro" || provider.kind == "local-piper" {
+    if provider.kind == "local-kokoro"
+        || provider.kind == "local-piper"
+        || provider.kind == "local-neutts"
+    {
         let catalog = provider.models.tts.clone();
         let validation = ProviderModelValidation {
             text: validate_model_list(&provider.models.text, &catalog),
             image: validate_model_list(&provider.models.image, &catalog),
             tts: validate_model_list(&provider.models.tts, &catalog),
         };
+        let label = if provider.kind == "local-neutts" {
+            "Clonage vocal local NeuTTS (hors ligne, sans clé API)"
+        } else {
+            "TTS local Kokoro ONNX (hors ligne, sans clé API)"
+        };
         return ProviderConnectionTest {
             ok: true,
             provider_id: provider.id.clone(),
             status: None,
             latency_ms: started.elapsed().as_millis() as u64,
-            message: "TTS local Piper (hors ligne, sans clé API)".to_string(),
+            message: label.to_string(),
             models_count: catalog.len(),
             available_models: catalog,
             validation,

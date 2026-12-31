@@ -72,6 +72,8 @@ def ingest_media(
             "--merge-output-format", "mp4",
             "-o", str(target_video),
         ]
+        if shutil.which("node"):
+            base_args += ["--js-runtimes", "node"]
         if user_agent:
             base_args += ["--user-agent", user_agent]
         if cookies_path and os.path.exists(cookies_path):

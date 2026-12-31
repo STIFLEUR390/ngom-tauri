@@ -64,7 +64,7 @@ const soundtrack = ref<SoundtrackSettings | null>(null)
 const platforms = ref<PlatformPreset[]>([])
 const jobs = ref<Job[]>([])
 
-const selectedPlatformIds = ref<string[]>(['tiktok'])
+const selectedPlatformIds = ref<string[]>(['platform-tiktok'])
 const renderPreviewData = ref<RenderPreview | null>(null)
 const qaReport = ref<RenderQaReport | null>(null)
 
@@ -519,7 +519,7 @@ onUnmounted(() => {
             <UCard v-for="shot in storyboard.shots" :key="shot.id" class="border-gray-800 bg-gray-900/70">
               <div class="space-y-2">
                 <div class="flex items-center justify-between text-xs">
-                  <span class="font-semibold text-white">Plan #{{ shot.orderIndex + 1 }}</span>
+                  <span class="font-semibold text-white">Plan #{{ shot.position }}</span>
                   <span class="text-gray-400">{{ (shot.durationMs / 1000).toFixed(1) }} s</span>
                 </div>
                 <p class="text-xs text-gray-300 line-clamp-3">{{ shot.prompt }}</p>

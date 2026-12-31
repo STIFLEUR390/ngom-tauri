@@ -11,7 +11,10 @@ from app.pipeline.separate import separate_vocals_and_music
 from app.pipeline.transcribe import transcribe_and_diarize, get_whisper
 from app.pipeline.translate import translate_segments
 from app.pipeline.tts_kokoro import synthesize_segments_with_kokoro
-from app.pipeline.tts_neutts import synthesize_segments_with_neutts
+from app.pipeline.tts_neutts import (
+    synthesize_segments_with_neutts,
+    synthesize_single_neutts_wav,
+)
 from app.pipeline.mix import time_stretch_and_mix
 
 logging.basicConfig(level=logging.INFO)
@@ -301,3 +304,30 @@ def regenerate_segment(req: RegenerateSegmentRequest):
     except Exception as exc:
         logging.exception("Segment regeneration failed for job %s", req.job_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+class TtsCloneRequest(BaseModel):
+    text: str
+    out_path: str
+    ref_audio_path: Optional[str] = None
+    ref_text: str = ""
+    target_lang: str = "fr"
+    neutts_model: Optional[str] = None
+
+
+@app.post("/tts_clone")
+def tts_clone(req: TtsCloneRequest):
+    try:
+        out = synthesize_single_neutts_wav(
+            text=req.text,
+            out_path=Path(req.out_path),
+            ref_audio_path=req.ref_audio_path,
+            ref_text=req.ref_text,
+            target_lang=req.target_lang,
+            neutts_model=req.neutts_model,
+        )
+        return {"ok": True, "out_path": str(out)}
+    except Exception as exc:
+        logging.exception("TTS clone failed")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
