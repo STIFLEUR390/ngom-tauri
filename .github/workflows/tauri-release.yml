@@ -141,6 +141,7 @@ jobs:
           gh release upload "${GITHUB_REF_NAME:-v0.2.3}" "$APPIMAGE_NAME" --clobber
 
   publish-models-pack:
+    needs: [publish-tauri]
     runs-on: ubuntu-24.04
     steps:
       - name: Copy AI models pack from v0.2.4 release
