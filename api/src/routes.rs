@@ -83,6 +83,8 @@ pub async fn create_job(
     let mut tts_engine: Option<String> = None;
     let mut neutts_model: Option<String> = None;
     let mut kokoro_voice: Option<String> = None;
+    let mut supertonic_voice: Option<String> = None;
+    let mut skip_separation = false;
     let mut burn_subtitles = false;
     let mut max_speedup_ratio: Option<f64> = None;
     let mut ducking_db: Option<f64> = None;
@@ -148,6 +150,16 @@ pub async fn create_job(
                 if !val.is_empty() {
                     kokoro_voice = Some(val);
                 }
+            }
+            "supertonic_voice" => {
+                let val = field.text().await.unwrap_or_default().trim().to_string();
+                if !val.is_empty() {
+                    supertonic_voice = Some(val);
+                }
+            }
+            "skip_separation" => {
+                let val = field.text().await.unwrap_or_default().trim().to_lowercase();
+                skip_separation = val == "true" || val == "1";
             }
             "burn_subtitles" => {
                 let val = field.text().await.unwrap_or_default().trim().to_lowercase();
@@ -317,6 +329,8 @@ pub async fn create_job(
         tts_engine: tts_engine.clone(),
         neutts_model: neutts_model.clone(),
         kokoro_voice: kokoro_voice.clone(),
+        supertonic_voice: supertonic_voice.clone(),
+        skip_separation,
         burn_subtitles,
         max_speedup_ratio,
         ducking_db,
@@ -343,6 +357,7 @@ pub async fn create_job(
         llm_model,
         api_key,
         hf_token,
+        skip_separation,
     };
 
     let state_clone = state.clone();
@@ -460,6 +475,7 @@ pub async fn trigger_render(
         tts_engine: job.tts_engine.clone(),
         neutts_model: job.neutts_model.clone(),
         kokoro_voice: job.kokoro_voice.clone(),
+        supertonic_voice: job.supertonic_voice.clone(),
         max_speedup_ratio: job.max_speedup_ratio,
         ducking_db: job.ducking_db,
         burn_subtitles: job.burn_subtitles,
@@ -501,6 +517,7 @@ pub async fn regenerate_segment(
         tts_engine: job.tts_engine.clone(),
         neutts_model: job.neutts_model.clone(),
         kokoro_voice: job.kokoro_voice.clone(),
+        supertonic_voice: job.supertonic_voice.clone(),
         pronunciation_lexicon: job.pronunciation_lexicon.clone(),
     };
 
@@ -843,6 +860,7 @@ pub async fn retry_job(
             tts_engine: job.tts_engine.clone(),
             neutts_model: job.neutts_model.clone(),
             kokoro_voice: job.kokoro_voice.clone(),
+            supertonic_voice: job.supertonic_voice.clone(),
             max_speedup_ratio: job.max_speedup_ratio,
             ducking_db: job.ducking_db,
             burn_subtitles: job.burn_subtitles,
@@ -880,6 +898,7 @@ pub async fn retry_job(
             llm_model: None,
             api_key: None,
             hf_token: None,
+            skip_separation: job.skip_separation,
         };
         let state_clone = state.clone();
         let job_id_clone = job.id.clone();

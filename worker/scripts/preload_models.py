@@ -1,4 +1,4 @@
-"""Preload AI models into /root/.cache for the full worker Docker image."""
+"""Preload AI models into /root/.cache or pack directory."""
 
 import logging
 import os
@@ -9,20 +9,25 @@ logger = logging.getLogger("preload_models")
 
 
 def main() -> None:
-    logger.info("2/4 Preloading Kokoro ONNX model & voices...")
+    logger.info("1/5 Preloading Supertonic 3 ONNX model (31 languages, 44.1kHz)...")
+    from app.pipeline.tts_supertonic import get_supertonic_engine
+
+    get_supertonic_engine()
+
+    logger.info("2/5 Preloading Kokoro ONNX model & voices (zh fallback)...")
     from app.pipeline.tts_kokoro import get_kokoro_engine
 
     get_kokoro_engine()
 
-    logger.info("3/4 Preloading NeuTTSMini model...")
+    logger.info("3/5 Preloading NeuTTSMini model...")
     from app.pipeline.tts_neutts import get_neutts_engine
 
     get_neutts_engine()
 
-    logger.info("4/4 Preloading Demucs htdemucs model...")
-    from demucs.pretrained import get_model
+    logger.info("4/5 Preloading MDX-Net Kim_Vocal_2.onnx vocal separation model...")
+    from app.pipeline.separate import get_separator
 
-    get_model("htdemucs")
+    get_separator()
 
     hf_token = os.getenv("HF_TOKEN", "").strip()
     secret_file = Path("/run/secrets/hf_token")
@@ -30,7 +35,7 @@ def main() -> None:
         hf_token = secret_file.read_text(encoding="utf-8").strip()
 
     if hf_token:
-        logger.info("Optional: Preloading pyannote/speaker-diarization-3.1 with HF_TOKEN...")
+        logger.info("5/5 Optional: Preloading pyannote/speaker-diarization-3.1 with HF_TOKEN...")
         try:
             from pyannote.audio import Pipeline
 

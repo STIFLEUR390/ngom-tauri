@@ -284,6 +284,7 @@ pub async fn synthesize_speech(
         let plan_voice = if provider.kind == "local-kokoro"
             || provider.kind == "local-piper"
             || provider.kind == "local-neutts"
+            || provider.kind == "local-supertonic"
         {
             match &voice {
                 Some(value) => Some(value.clone()),
@@ -303,6 +304,7 @@ pub async fn synthesize_speech(
         let plan_format = if provider.kind == "local-kokoro"
             || provider.kind == "local-piper"
             || provider.kind == "local-neutts"
+            || provider.kind == "local-supertonic"
         {
             "wav".to_string()
         } else {
@@ -473,6 +475,97 @@ pub async fn synthesize_speech(
                 let _ = std::fs::remove_file(&temp);
                 attempt_errors.push(format!("{}: {error}", plan.provider.id));
                 last_error = Some(ApiError::internal(format!("Cache audio NeuTTS: {error}")));
+                continue;
+            }
+            let duration_ms = {
+                let connection = db
+                    .lock()
+                    .map_err(|_| ApiError::internal("Database lock poisoned"))?;
+                match binaries::probe_audio_duration_ms(&connection, &target, &plan.format) {
+                    Ok(duration) => duration,
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&target);
+                        return Err(error);
+                    }
+                }
+            };
+            return Ok(TtsSynthesizeResult {
+                provider_id: plan.provider.id.clone(),
+                model: plan.model.clone(),
+                voice,
+                format: plan.format.clone(),
+                path: target.to_string_lossy().to_string(),
+                relative_path: paths.cache_relative_path(
+                    input.project_id.as_deref(),
+                    "tts",
+                    &file_name,
+                ),
+                duration_ms,
+                bytes: std::fs::metadata(&target)?.len() as usize,
+                cached: false,
+                cache_key: plan.key.clone(),
+            });
+        }
+        if plan.provider.kind == "local-supertonic" {
+            let voice = plan.voice.clone().unwrap_or_else(|| "F1".to_string());
+            std::fs::create_dir_all(&cache_dir)?;
+            let file_name = format!("{}.{}", plan.key, plan.format);
+            let target = cache_dir.join(&file_name);
+            let temp = cache_dir.join(format!("{}.part.wav", plan.key));
+            let _ = std::fs::remove_file(&temp);
+
+            let lang_lower = language.trim().to_lowercase();
+            if lang_lower.starts_with("zh") || lang_lower.starts_with("cmn") {
+                let synthesis = {
+                    let connection = db
+                        .lock()
+                        .map_err(|_| ApiError::internal("Database lock poisoned"))?;
+                    local_tts::synthesize_wav(&connection, paths, "af_sarah", &text, &temp, speed)
+                };
+                if let Err(error) = synthesis {
+                    attempt_errors.push(format!("{}: {}", plan.provider.id, error.message));
+                    last_error = Some(error);
+                    continue;
+                }
+            } else {
+                let worker_base = std::env::var("NGOM_WORKER_URL")
+                    .or_else(|_| std::env::var("WORKER_URL"))
+                    .unwrap_or_else(|_| plan.provider.base_url.clone());
+                let url = join_url(&worker_base, "/tts_supertonic");
+                let payload = json!({
+                    "text": text,
+                    "out_path": temp.to_string_lossy().to_string(),
+                    "voice": voice,
+                    "target_lang": language,
+                    "speed": speed.unwrap_or(1.05),
+                });
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(600))
+                    .build()
+                    .map_err(|e| ApiError::internal(format!("HTTP client error: {e}")))?;
+                let resp = client.post(&url).json(&payload).send().await;
+                match resp {
+                    Ok(r) if r.status().is_success() => {}
+                    Ok(r) => {
+                        let status = r.status();
+                        let body = r.text().await.unwrap_or_default();
+                        let _ = std::fs::remove_file(&temp);
+                        attempt_errors.push(format!("{}: HTTP {} {}", plan.provider.id, status, body));
+                        last_error = Some(ApiError::new("UPSTREAM_ERROR", format!("Supertonic HTTP {status}: {body}")));
+                        continue;
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&temp);
+                        attempt_errors.push(format!("{}: {e}", plan.provider.id));
+                        last_error = Some(ApiError::new("UPSTREAM_ERROR", format!("Supertonic worker error: {e}")));
+                        continue;
+                    }
+                }
+            }
+            if let Err(error) = std::fs::rename(&temp, &target) {
+                let _ = std::fs::remove_file(&temp);
+                attempt_errors.push(format!("{}: {error}", plan.provider.id));
+                last_error = Some(ApiError::internal(format!("Cache audio Supertonic: {error}")));
                 continue;
             }
             let duration_ms = {

@@ -314,6 +314,7 @@ pub async fn run_analyze_pipeline(
                         tts_engine,
                         neutts_model,
                         kokoro_voice,
+                        supertonic_voice,
                         max_speedup_ratio,
                         ducking_db,
                         burn_subtitles,
@@ -327,13 +328,14 @@ pub async fn run_analyze_pipeline(
                                     j.tts_engine.clone(),
                                     j.neutts_model.clone(),
                                     j.kokoro_voice.clone(),
+                                    j.supertonic_voice.clone(),
                                     j.max_speedup_ratio,
                                     j.ducking_db,
                                     j.burn_subtitles,
                                     j.pronunciation_lexicon.clone(),
                                 )
                             })
-                            .unwrap_or_else(|| ("fr".to_string(), None, None, None, None, None, false, None))
+                            .unwrap_or_else(|| ("fr".to_string(), None, None, None, None, None, None, false, None))
                     };
 
                     state
@@ -358,6 +360,7 @@ pub async fn run_analyze_pipeline(
                             tts_engine,
                             neutts_model,
                             kokoro_voice,
+                            supertonic_voice,
                             max_speedup_ratio,
                             ducking_db,
                             burn_subtitles,

@@ -101,10 +101,15 @@ fn validate_kind(value: Option<&str>) -> ApiResult<String> {
     let kind = value.unwrap_or("openai-compatible").trim().to_lowercase();
     if !matches!(
         kind.as_str(),
-        "openai-compatible" | "openrouter" | "local-kokoro" | "local-piper" | "local-neutts"
+        "openai-compatible"
+            | "openrouter"
+            | "local-kokoro"
+            | "local-piper"
+            | "local-neutts"
+            | "local-supertonic"
     ) {
         return Err(ApiError::validation(
-            "Type de provider inconnu (attendu: openai-compatible, openrouter, local-kokoro ou local-neutts)",
+            "Type de provider inconnu (attendu: openai-compatible, openrouter, local-kokoro, local-neutts ou local-supertonic)",
         ));
     }
     Ok(kind)
@@ -444,6 +449,7 @@ pub async fn test_provider_connection(
     if provider.kind == "local-kokoro"
         || provider.kind == "local-piper"
         || provider.kind == "local-neutts"
+        || provider.kind == "local-supertonic"
     {
         let catalog = provider.models.tts.clone();
         let validation = ProviderModelValidation {
@@ -453,6 +459,8 @@ pub async fn test_provider_connection(
         };
         let label = if provider.kind == "local-neutts" {
             "Clonage vocal local NeuTTS (hors ligne, sans clé API)"
+        } else if provider.kind == "local-supertonic" {
+            "TTS local Supertonic 3 ONNX (hors ligne, 31 langues, 44.1kHz)"
         } else {
             "TTS local Kokoro ONNX (hors ligne, sans clé API)"
         };

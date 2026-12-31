@@ -11,6 +11,10 @@ from app.pipeline.separate import separate_vocals_and_music
 from app.pipeline.transcribe import transcribe_and_diarize
 from app.pipeline.translate import translate_segments
 from app.pipeline.tts_kokoro import synthesize_segments_with_kokoro
+from app.pipeline.tts_supertonic import (
+    synthesize_segments_with_supertonic,
+    synthesize_single_supertonic_wav,
+)
 from app.pipeline.tts_neutts import (
     synthesize_segments_with_neutts,
     synthesize_single_neutts_wav,
@@ -61,6 +65,8 @@ class AnalyzeRequest(BaseModel):
     llm_model: Optional[str] = None
     api_key: Optional[str] = None
     hf_token: Optional[str] = None
+    skip_separation: bool = False
+    separation_model: Optional[str] = None
 
 
 class SynthesizeRequest(BaseModel):
@@ -71,6 +77,7 @@ class SynthesizeRequest(BaseModel):
     tts_engine: Optional[str] = None
     neutts_model: Optional[str] = None
     kokoro_voice: Optional[str] = None
+    supertonic_voice: Optional[str] = None
     max_speedup_ratio: Optional[float] = None
     ducking_db: Optional[float] = None
     burn_subtitles: bool = False
@@ -98,6 +105,7 @@ class RegenerateSegmentRequest(BaseModel):
     tts_engine: Optional[str] = None
     neutts_model: Optional[str] = None
     kokoro_voice: Optional[str] = None
+    supertonic_voice: Optional[str] = None
     pronunciation_lexicon: Optional[dict[str, str]] = None
 
 
@@ -113,8 +121,17 @@ class WarmupRequest(BaseModel):
 
 @app.post("/warmup")
 def warmup(req: Optional[WarmupRequest] = None):
-    engine = ((req.tts_engine if req else None) or settings.tts_engine or "neutts").lower()
+    engine = ((req.tts_engine if req else None) or settings.tts_engine or "supertonic").lower()
     result: dict[str, Optional[str]] = {"asr": "tinyasr"}
+
+    if engine in ("supertonic", "all"):
+        try:
+            from app.pipeline.tts_supertonic import get_supertonic_engine
+
+            get_supertonic_engine()
+            result["supertonic"] = "ok"
+        except Exception as exc:
+            result["supertonic"] = f"error: {exc}"
 
     if engine in ("neutts", "all"):
         try:
@@ -160,7 +177,12 @@ def analyze(req: AnalyzeRequest):
             cookies_path=req.cookies_path,
             user_agent=req.user_agent,
         )
-        vocals_wav, _accompaniment_wav = separate_vocals_and_music(job_dir, audio_wav)
+        vocals_wav, _accompaniment_wav = separate_vocals_and_music(
+            job_dir,
+            audio_wav,
+            skip_separation=req.skip_separation,
+            model_filename=req.separation_model,
+        )
         speakers, segments = transcribe_and_diarize(
             job_dir=job_dir,
             vocals_wav=vocals_wav,
@@ -196,15 +218,25 @@ def synthesize(req: SynthesizeRequest):
     job_dir = _safe_job_dir(req.job_id)
     try:
         original_video = job_dir / "original.mp4"
-        accompaniment_wav = (
-            job_dir / "separated" / settings.demucs_model / "audio" / "no_vocals.wav"
-        )
+        accompaniment_wav = job_dir / "separated" / "no_vocals.wav"
+        if not accompaniment_wav.exists():
+            accompaniment_wav = (
+                job_dir / "separated" / settings.demucs_model / "audio" / "no_vocals.wav"
+            )
 
         if not original_video.exists() or not accompaniment_wav.exists():
             raise FileNotFoundError("Missing analyzed media artifacts for synthesis.")
 
         engine = (req.tts_engine or settings.tts_engine).lower().strip()
-        if engine == "kokoro":
+        if engine == "supertonic":
+            synthesize_segments_with_supertonic(
+                job_dir=job_dir,
+                segments=req.segments,
+                target_lang=req.target_lang,
+                voice=req.supertonic_voice,
+                pronunciation_lexicon=req.pronunciation_lexicon,
+            )
+        elif engine == "kokoro":
             synthesize_segments_with_kokoro(
                 job_dir=job_dir,
                 segments=req.segments,
@@ -271,7 +303,15 @@ def regenerate_segment(req: RegenerateSegmentRequest):
     job_dir = _safe_job_dir(req.job_id)
     try:
         engine = (req.tts_engine or settings.tts_engine).lower().strip()
-        if engine == "kokoro":
+        if engine == "supertonic":
+            paths = synthesize_segments_with_supertonic(
+                job_dir=job_dir,
+                segments=[req.segment],
+                target_lang=req.target_lang,
+                voice=req.supertonic_voice,
+                pronunciation_lexicon=req.pronunciation_lexicon,
+            )
+        elif engine == "kokoro":
             paths = synthesize_segments_with_kokoro(
                 job_dir=job_dir,
                 segments=[req.segment],
@@ -324,5 +364,29 @@ def tts_clone(req: TtsCloneRequest):
         return {"ok": True, "out_path": str(out)}
     except Exception as exc:
         logging.exception("TTS clone failed")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+class TtsSupertonicRequest(BaseModel):
+    text: str
+    out_path: str
+    voice: Optional[str] = None
+    target_lang: str = "fr"
+    speed: float = 1.05
+
+
+@app.post("/tts_supertonic")
+def tts_supertonic(req: TtsSupertonicRequest):
+    try:
+        out = synthesize_single_supertonic_wav(
+            text=req.text,
+            out_path=Path(req.out_path),
+            voice=req.voice,
+            target_lang=req.target_lang,
+            speed=req.speed,
+        )
+        return {"ok": True, "out_path": str(out)}
+    except Exception as exc:
+        logging.exception("Supertonic TTS failed")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

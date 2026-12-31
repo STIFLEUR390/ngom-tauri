@@ -80,6 +80,8 @@ fn apply_models_env_vars(models_dir: &Path) {
     let kokoro_model = models_dir.join("kokoro").join("kokoro-v1.0.onnx");
     let kokoro_voices = models_dir.join("kokoro").join("voices-v1.0.bin");
     let tinyasr_dir = models_dir.join("tinyasr");
+    let supertonic_dir = models_dir.join("supertonic3");
+    let separation_dir = models_dir.join("audio-separator");
     unsafe {
         if hf_home.exists() {
             std::env::set_var("HF_HOME", &hf_home);
@@ -101,6 +103,12 @@ fn apply_models_env_vars(models_dir: &Path) {
         }
         if tinyasr_dir.exists() {
             std::env::set_var("TINYASR_MODELS_DIR", &tinyasr_dir);
+        }
+        if supertonic_dir.exists() {
+            std::env::set_var("SUPERTONIC_CACHE_DIR", &supertonic_dir);
+        }
+        if separation_dir.exists() {
+            std::env::set_var("SEPARATION_MODELS_DIR", &separation_dir);
         }
     }
 }

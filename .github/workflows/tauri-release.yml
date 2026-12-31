@@ -55,7 +55,7 @@ jobs:
       - name: Install Python worker dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r worker/requirements.txt
           python -m pip install git+https://github.com/neuphonic/neutts.git pyinstaller
 
@@ -159,7 +159,7 @@ jobs:
       - name: Install worker dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r worker/requirements.txt
           python -m pip install git+https://github.com/neuphonic/neutts.git
 
@@ -174,13 +174,15 @@ jobs:
           ARCHIVE="ngom-models-${VERSION}.tar.gz"
           PACK_ROOT="${RUNNER_TEMP}/models_pack"
           MODELS_DIR="${PACK_ROOT}/models"
-          mkdir -p "${MODELS_DIR}/kokoro" "${MODELS_DIR}/huggingface" "${MODELS_DIR}/torch" "${MODELS_DIR}/cache/matplotlib" "${MODELS_DIR}/tinyasr"
+          mkdir -p "${MODELS_DIR}/kokoro" "${MODELS_DIR}/huggingface" "${MODELS_DIR}/torch" "${MODELS_DIR}/cache/matplotlib" "${MODELS_DIR}/tinyasr" "${MODELS_DIR}/supertonic3" "${MODELS_DIR}/audio-separator"
 
           export HF_HOME="${MODELS_DIR}/huggingface"
           export TORCH_HOME="${MODELS_DIR}/torch"
           export MPLCONFIGDIR="${MODELS_DIR}/cache/matplotlib"
           export KOKORO_MODEL_PATH="${MODELS_DIR}/kokoro/kokoro-v1.0.onnx"
           export KOKORO_VOICES_PATH="${MODELS_DIR}/kokoro/voices-v1.0.bin"
+          export SUPERTONIC_CACHE_DIR="${MODELS_DIR}/supertonic3"
+          export SEPARATION_MODELS_DIR="${MODELS_DIR}/audio-separator"
           export PYTHONPATH="${PWD}/worker"
 
           python worker/scripts/preload_models.py

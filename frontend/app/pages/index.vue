@@ -17,6 +17,8 @@ const translationProvider = ref('local')
 const ttsEngine = ref('neutts')
 const neuttsModel = ref('neuphonic/neutts-mini-1')
 const kokoroVoice = ref('ff_siwis')
+const supertonicVoice = ref('F1')
+const skipSeparation = ref(false)
 const subtitlesAlreadyTranslated = ref(false)
 const burnSubtitles = ref(false)
 const autoRender = ref(false)
@@ -31,8 +33,9 @@ const pronunciationLexiconText = ref('')
 const rememberSecrets = ref(false)
 
 const ttsEngines = [
+  { label: 'Supertonic 3 ONNX (recommandé CPU, 31 langues, 44.1 kHz)', value: 'supertonic' },
   { label: 'NeuTTS (clonage vocal multi-voix)', value: 'neutts' },
-  { label: 'Kokoro ONNX (rapide CPU, voix fixes)', value: 'kokoro' },
+  { label: 'Kokoro ONNX (rapide CPU, voix fixes + zh)', value: 'kokoro' },
 ]
 
 const neuttsModels = [
@@ -46,6 +49,19 @@ const kokoroVoices = [
   { label: 'Anglais US — af_sarah (féminin)', value: 'af_sarah' },
   { label: 'Anglais US — am_adam (masculin)', value: 'am_adam' },
   { label: 'Anglais UK — bf_emma (féminin)', value: 'bf_emma' },
+]
+
+const supertonicVoices = [
+  { label: 'F1 — Voix féminine 1 (défaut)', value: 'F1' },
+  { label: 'F2 — Voix féminine 2', value: 'F2' },
+  { label: 'F3 — Voix féminine 3', value: 'F3' },
+  { label: 'F4 — Voix féminine 4', value: 'F4' },
+  { label: 'F5 — Voix féminine 5', value: 'F5' },
+  { label: 'M1 — Voix masculine 1', value: 'M1' },
+  { label: 'M2 — Voix masculine 2', value: 'M2' },
+  { label: 'M3 — Voix masculine 3', value: 'M3' },
+  { label: 'M4 — Voix masculine 4', value: 'M4' },
+  { label: 'M5 — Voix masculine 5', value: 'M5' },
 ]
 
 const isSubmitting = ref(false)
@@ -383,7 +399,10 @@ async function submitJob() {
       formData.append('neutts_model', neuttsModel.value)
     } else if (ttsEngine.value === 'kokoro') {
       formData.append('kokoro_voice', kokoroVoice.value)
+    } else if (ttsEngine.value === 'supertonic') {
+      formData.append('supertonic_voice', supertonicVoice.value)
     }
+    formData.append('skip_separation', String(skipSeparation.value))
     formData.append('burn_subtitles', String(burnSubtitles.value))
     formData.append('auto_render', String(autoRender.value))
     formData.append('max_speedup_ratio', String(maxSpeedupRatio.value))
@@ -659,6 +678,30 @@ async function submitJob() {
             :items="kokoroVoices"
             class="w-full"
           />
+        </div>
+
+        <div v-else-if="ttsEngine === 'supertonic'" class="space-y-1.5">
+          <label for="supertonic_voice" class="block text-sm font-medium text-gray-200">
+            Voix Supertonic 3 ONNX (44.1 kHz — fallback Kokoro automatique pour zh)
+          </label>
+          <USelect
+            id="supertonic_voice"
+            v-model="supertonicVoice"
+            name="supertonic_voice"
+            :items="supertonicVoices"
+            class="w-full"
+          />
+        </div>
+
+        <!-- Fast Mode: Skip Vocal/Music Separation Toggle -->
+        <div class="flex items-center justify-between rounded-lg border border-gray-800 bg-gray-950/60 p-3">
+          <div>
+            <p class="text-sm font-medium text-gray-200">Mode rapide (sans séparation musicale)</p>
+            <p class="text-xs text-gray-400">
+              Ignore MDX-Net pour les vidéos parlées sans musique (podcasts, cours, interviews).
+            </p>
+          </div>
+          <USwitch v-model="skipSeparation" />
         </div>
 
         <!-- Burn Subtitles (Hardsubs) Toggle -->

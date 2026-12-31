@@ -17,6 +17,29 @@ pub fn seed_defaults(connection: &rusqlite::Connection) -> ApiResult<()> {
         "INSERT OR IGNORE INTO provider_configs (id, name, base_url, kind, models_json, capabilities_json, is_default, priority, enabled, created_at, updated_at) VALUES ('local-neutts', 'Clonage vocal local (NeuTTS)', 'http://127.0.0.1:8000', 'local-neutts', '{\"text\":[],\"image\":[],\"tts\":[\"neutts\"]}', '{\"text\":false,\"image\":false,\"tts\":true,\"vision\":false}', 0, 1, 1, ?1, ?1)",
         params![timestamp],
     )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO provider_configs (id, name, base_url, kind, models_json, capabilities_json, is_default, priority, enabled, created_at, updated_at) VALUES ('local-supertonic', 'TTS local (Supertonic 3 ONNX)', 'http://127.0.0.1:8000', 'local-supertonic', '{\"text\":[],\"image\":[],\"tts\":[\"supertonic-3\"]}', '{\"text\":false,\"image\":false,\"tts\":true,\"vision\":false}', 0, 0, 1, ?1, ?1)",
+        params![timestamp],
+    )?;
+    for (id, name, voice, instructions) in [
+        (
+            "voice-preset-supertonic-f1",
+            "Narratrice locale — F1 (Supertonic 3, 31 langues)",
+            "F1",
+            "Voix locale hors ligne Supertonic 3 ONNX (44.1 kHz, multilingue).",
+        ),
+        (
+            "voice-preset-supertonic-m1",
+            "Narrateur local — M1 (Supertonic 3, 31 langues)",
+            "M1",
+            "Voix locale hors ligne Supertonic 3 ONNX (44.1 kHz, multilingue).",
+        ),
+    ] {
+        connection.execute(
+            "INSERT OR IGNORE INTO voice_profiles (id, project_id, name, provider_id, model, voice, language, instructions, params_json, created_at, updated_at) VALUES (?1, NULL, ?2, 'local-supertonic', 'supertonic-3', ?3, 'fr', ?4, '{\"response_format\":\"wav\"}', ?5, ?5)",
+            params![id, name, voice, instructions, timestamp],
+        )?;
+    }
     for (id, name, voice, instructions) in [
         (
             "voice-preset-local-siwis",

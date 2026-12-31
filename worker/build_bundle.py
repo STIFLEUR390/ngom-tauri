@@ -15,9 +15,10 @@ BUILD_DIR = WORKER_DIR / "build_bundle"
 # Only --collect-all for packages with dynamic data/configs; let PyInstaller hooks handle torch/pyannote
 COLLECT_PACKAGES = [
     "app",
-    "demucs",
+    "audio_separator",
     "neutts",
     "kokoro_onnx",
+    "supertonic",
     "onnxruntime",
     "yt_dlp",
     "yt_dlp_ejs",
