@@ -1,16 +1,30 @@
-# Ngom Desktop (Tauri 2)
+# Ngom Studio (Tauri 2)
 
-Version application de bureau (**Tauri 2**) du studio de doublage vidéo IA **Ngom** (basée sur [RoyalDigital16/ngom](https://github.com/RoyalDigital16/ngom)).
+Application desktop **local-first** unifiant deux studios de création vidéo par IA (basée sur [RoyalDigital16/ngom](https://github.com/RoyalDigital16/ngom) et [STIFLEUR390/story-creator](https://github.com/STIFLEUR390/story-creator)) :
 
-## Architecture Desktop
+1. **Doublage vidéo IA (`/` et `/jobs/:id`)** : traduction et doublage multi-locuteurs avec clonage vocal, séparation voix/musique, diarisation, édition phonétique par segment et mixage audio.
+2. **Création d’histoires 9:16 (`/stories`, `/stories/wizard`, `/stories/studio`)** : transformation de contes ou récits en épisodes vidéo verticaux (TikTok, YouTube Shorts, Reels) avec bible narrative, découpage LLM, storyboard, voix off locale (Piper) ou cloud, lexique de prononciation, sous-titres ASS, bande son, rendu FFmpeg et audit QA.
 
-- **Interface (`frontend/`)** : Nuxt 4 + Nuxt UI 4 compilé en mode SPA statique (`ssr: false`, `npm run generate`).
-- **Backend embarqué (`src-tauri/` + `api/`)** : l'API Rust Axum (`ngom-api`) est intégrée directement dans le binaire Tauri et démarre automatiquement sur `http://127.0.0.1:8080`, avec stockage local SQLite et médias dans le dossier `app_data_dir` du système.
-- **Worker IA (`worker/`)** : FastAPI Python (Demucs, WhisperX, pyannote, traduction, NeuTTS / Kokoro, FFmpeg + Deno). Au démarrage, Tauri lance automatiquement le worker local sur `http://127.0.0.1:8000` si un environnement Python/`worker` est présent, ou se connecte à un worker distant via `NGOM_WORKER_URL`.
+---
+
+## Architecture unifiée
+
+- **Interface (`frontend/`)** : **Nuxt 4 + Nuxt UI 4** compilé en SPA statique (`ssr: false`, `npm --prefix frontend run generate`), communiquant avec :
+  - l’API HTTP/SSE locale `ngom-api` (`http://127.0.0.1:8080`) pour le doublage vidéo ;
+  - les commandes **Tauri IPC** (`@tauri-apps/api`) de `story-core` pour la création d’histoires 9:16 et les réglages système.
+- **Backend Desktop (`src-tauri/` + `api/` + `story-core/`)** :
+  - `ngom-api` ([api/](api/Cargo.toml)) : orchestrateur Rust Axum embarqué (jobs, SSE, SQLite WAL, Redis optionnel).
+  - `story-core` ([story-core/](story-core/Cargo.toml)) : moteur Rust complet de Story Creator (SQLite versionné, trousseau OS `keyring`, TTS local Piper, générateur ASS, moteur FFmpeg/ffprobe et QA).
+  - **Ressources partagées** : les deux modules partagent le même dossier `app_data_dir` et les mêmes binaires `ffmpeg` / `ffprobe` (`src-tauri/resources/bin` ou sidecars).
+- **Worker IA (`worker/`)** : FastAPI Python CPU-first (Demucs, faster-whisper, pyannote / clustering acoustique, traduction Ollama / OpenAI / OpenRouter / Gemini / DeepL, NeuTTS / Kokoro). Au démarrage, Tauri lance automatiquement le worker local sur `http://127.0.0.1:8000` (ou se connecte à un worker distant via `NGOM_WORKER_URL`).
+- **Extension navigateur (`extension/`)** : extension Chrome/Edge MV3 pour synchroniser les cookies YouTube au format Netscape vers `POST /api/cookies`.
+- **Mises à jour signées** : Tauri Updater configuré via GitHub Releases (`latest.json` + signatures `.sig`), vérifiable depuis **Réglages → Mises à jour signées** (`/stories/settings`).
+
+---
 
 ## Prérequis
 
-- **Rust** (`rustup`)
+- **Rust** (`rustup`, édition 2024)
 - **Node.js 22+**
 - **Python 3.12** + `ffmpeg`, `espeak-ng`, `rubberband-cli`, `deno` (pour le worker IA local)
 - **Linux uniquement** :
@@ -19,9 +33,11 @@ Version application de bureau (**Tauri 2**) du studio de doublage vidéo IA **Ng
     libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config libssl-dev
   ```
 
+---
+
 ## Développement local
 
-1. Installer le worker Python :
+1. **Installer le worker Python** :
    ```bash
    cd worker
    python3 -m venv .venv && source .venv/bin/activate
@@ -30,27 +46,43 @@ Version application de bureau (**Tauri 2**) du studio de doublage vidéo IA **Ng
    pip install neutts
    cd ..
    ```
-2. Installer les dépendances Node + Tauri :
+2. **Installer les dépendances Node + Tauri** :
    ```bash
    npm install
    npm --prefix frontend install
    ```
-3. Lancer l'application desktop :
+3. **(Optionnel) Télécharger les sidecars `ffmpeg`/`ffprobe`** :
+   ```bash
+   node scripts/fetch-ffmpeg.mjs
+   ```
+4. **Lancer l'application desktop** :
    ```bash
    npm run tauri:dev
    ```
 
-## Build de l'installateur desktop
-
-```bash
-npm run tauri:build
-```
-
-Les installateurs générés se trouvent dans `src-tauri/target/release/bundle/` (`.deb`, `.AppImage`, `.msi`, `.dmg`).
-
 ### Mode Worker distant (optionnel)
 
-Si tu exécutes le worker IA sur un serveur Docker séparé :
+Pour exécuter le worker IA sur un serveur Docker séparé :
 ```bash
 NGOM_AUTO_START_WORKER=0 NGOM_WORKER_URL=https://worker.mon-serveur.fr npm run tauri:dev
 ```
+
+---
+
+## Build & Vérifications
+
+```bash
+# Frontend Nuxt 4
+npm --prefix frontend run generate
+
+# Backend Rust (API + Desktop + Story Core)
+cargo check --manifest-path api/Cargo.toml
+cargo test --manifest-path api/Cargo.toml
+cargo check --manifest-path src-tauri/Cargo.toml
+
+# Installateur desktop complet (.deb, .AppImage, .exe NSIS, .dmg)
+npm run tauri:build
+```
+
+Les installateurs générés se trouvent dans `src-tauri/target/release/bundle/`.
+Les releases officielles signées sont publiées automatiquement sur [GitHub Releases](https://github.com/STIFLEUR390/ngom-tauri/releases) via `.github/workflows/tauri-release.yml`.
