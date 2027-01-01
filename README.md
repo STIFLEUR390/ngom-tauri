@@ -20,11 +20,11 @@ Application desktop **local-first** unifiant deux studios de création vidéo pa
   - les commandes **Tauri IPC** (`@tauri-apps/api`) de `story-core` pour la création d’histoires 9:16 et les réglages système.
 - **Backend Desktop (`src-tauri/` + `api/` + `story-core/`)** :
   - `ngom-api` ([api/](api/Cargo.toml)) : orchestrateur Rust Axum embarqué (jobs, SSE, SQLite WAL, Redis optionnel, endpoint ASR natif `/internal/asr` propulsé par **TinyASR** + **TinyLID** pour `fr`, `en`, `es`, `de`, `ja`, `zh`, `hi`).
-  - `story-core` ([story-core/](story-core/Cargo.toml)) : moteur Rust complet de Story Creator (SQLite versionné, trousseau OS `keyring`, TTS local **Supertonic 3** / **Kokoro ONNX** / **NeuTTS**, générateur ASS, moteur FFmpeg/ffprobe et QA).
-  - **Ressources partagées** : les deux modules partagent le même dossier `app_data_dir` et les mêmes binaires `ffmpeg` / `ffprobe` (`src-tauri/resources/bin` ou sidecars).
+  - `story-core` ([story-core/](story-core/Cargo.toml)) : moteur Rust complet de Story Creator (SQLite versionné, trousseau OS `keyring`, TTS local **Supertonic 3** / **Kokoro ONNX** / **NeuTTS**, générateur ASS, packs textes réseaux sociaux & export ZIP toutes parties, moteur FFmpeg/ffprobe et QA).
+  - **Ressources partagées & nettoyage** : les deux modules partagent le même dossier `app_data_dir` et les mêmes binaires `ffmpeg` / `ffprobe` (`src-tauri/resources/bin` ou sidecars) ; la suppression d’un projet ou d’un job nettoie automatiquement les fichiers média et tâches résiduelles.
 - **Worker IA (`worker/`)** : FastAPI Python CPU-first (séparation **MDX-Net ONNX** `Kim_Vocal_2.onnx` + mode rapide, pyannote / clustering acoustique, traduction Ollama / OpenAI / OpenRouter / Gemini / DeepL, **Supertonic 3** / **NeuTTS** / **Kokoro ONNX** ; la transcription audio passe par `ngom-api` + **TinyASR**). Au démarrage, Tauri lance automatiquement le worker local sur `http://127.0.0.1:8000` (ou se connecte à un worker distant via `NGOM_WORKER_URL`).
-- **Extension navigateur (`extension/`)** : extension Chrome/Edge MV3 pour synchroniser les cookies YouTube au format Netscape vers `POST /api/cookies`.
-- **Mises à jour signées** : Tauri Updater configuré via GitHub Releases (`latest.json` + signatures `.sig`), vérifiable depuis **Réglages → Mises à jour signées** (`/stories/settings`).
+- **Extension navigateur cross-browser ([STIFLEUR390/ngom-extension](https://github.com/STIFLEUR390/ngom-extension))** : dépôt autonome propulsé par **WXT** (Chrome, Edge, Firefox, Safari, Brave, Opera) préconfiguré pour **Ngom Desktop** (`http://127.0.0.1:8080`) avec détection d’état `/health` et synchronisation des cookies YouTube en 1 clic.
+- **Desktop Tauri 2 (Linux, Windows, macOS)** : instance unique (`single-instance`), notifications natives, panneau **Santé des Services & Remédiation guidée** (`tauri-plugin-shell` avec confirmation utilisateur) et mises à jour signées (`latest.json` + `.sig`) depuis **Réglages** (`/stories/settings`).
 
 ---
 
