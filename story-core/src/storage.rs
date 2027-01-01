@@ -1151,6 +1151,7 @@ pub fn set_project_provider(
 
 pub fn delete_project(connection: &Connection, paths: &StoragePaths, id: &str) -> ApiResult<()> {
     get_project(connection, id)?;
+    let _ = connection.execute("DELETE FROM jobs WHERE project_id = ?1", params![id]);
     connection.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
     let project_dir = paths.project_dir(id);
     if project_dir.exists() {

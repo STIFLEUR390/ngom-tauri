@@ -67,6 +67,32 @@ const jobs = ref<Job[]>([])
 const selectedPlatformIds = ref<string[]>(['platform-tiktok'])
 const renderPreviewData = ref<RenderPreview | null>(null)
 const qaReport = ref<RenderQaReport | null>(null)
+const socialPacks = ref<Array<{
+  episodeId: string
+  episodeNumber: number
+  totalEpisodes: number
+  episodeTitle: string
+  platformId: string
+  platformSlug: string
+  platformName: string
+  title: string
+  description: string
+  hashtags: string[]
+  formattedText: string
+}>>([])
+const renderedParts = ref<Array<{
+  episodeId: string
+  episodeNumber: number
+  episodeTitle: string
+  platformId: string
+  platformSlug: string
+  platformName: string
+  videoPath: string
+  fileSizeBytes: number
+  socialPack: { formattedText: string }
+}>>([])
+const editedSocialTexts = ref<Record<string, string>>({})
+const activeSocialPlatformId = ref('platform-tiktok')
 
 const newCharName = ref('')
 const newCharDesc = ref('')
@@ -136,23 +162,41 @@ async function loadProjectData(projectId: string) {
       storyboard.value = null
       timings.value = null
       soundtrack.value = null
+      socialPacks.value = []
     }
+    await loadRenderedParts(projectId)
   } catch (err) {
     errorMsg.value = getIpcErrorMessage(err)
+  }
+}
+
+async function loadRenderedParts(projectId: string) {
+  try {
+    renderedParts.value = await invokeCommand('project_rendered_parts', { projectId })
+  } catch {
+    renderedParts.value = []
   }
 }
 
 async function loadEpisodeData(episodeId: string) {
   if (!episodeId) return
   try {
-    const [sb, t, st] = await Promise.all([
+    const [sb, t, st, packs] = await Promise.all([
       getStoryboard(episodeId).catch(() => null),
       getEpisodeTimings(episodeId).catch(() => null),
       getSoundtrack(episodeId).catch(() => null),
+      invokeCommand<typeof socialPacks.value>('episode_social_pack', { episodeId }).catch(() => []),
     ])
     storyboard.value = sb
     timings.value = t
     soundtrack.value = st
+    socialPacks.value = packs
+    for (const pack of packs) {
+      const key = `${pack.episodeId}:${pack.platformId}`
+      if (!editedSocialTexts.value[key]) {
+        editedSocialTexts.value[key] = pack.formattedText
+      }
+    }
   } catch (err) {
     errorMsg.value = getIpcErrorMessage(err)
   }
@@ -349,12 +393,91 @@ async function handleStartRender() {
     })
     if (project.value) {
       jobs.value = await listJobs(project.value.id)
+      await loadRenderedParts(project.value.id)
     }
     statusMsg.value = 'Job de rendu ajouté à la file.'
   } catch (err) {
     errorMsg.value = getIpcErrorMessage(err)
   } finally {
     busy.value = false
+  }
+}
+
+async function handleRenderAllEpisodes() {
+  if (!script.value?.episodes.length || !project.value) return
+  busy.value = true
+  try {
+    for (const ep of script.value.episodes) {
+      await startRender({
+        episodeId: ep.id,
+        platformPresetIds: selectedPlatformIds.value,
+        includeSubtitles: true,
+      })
+    }
+    jobs.value = await listJobs(project.value.id)
+    statusMsg.value = `${script.value.episodes.length} rendus ajoutés à la file.`
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function handleDownloadAllPartsZip() {
+  if (!project.value) return
+  busy.value = true
+  try {
+    const dest = await saveFile(
+      'Exporter toutes les parties + textes sociaux (.zip)',
+      `${project.value.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}-toutes-les-parties.zip`,
+      ['zip'],
+    )
+    if (!dest) return
+    const customTexts = Object.entries(editedSocialTexts.value).map(([key, text]) => ({
+      key,
+      text,
+    }))
+    await invokeCommand('project_export_renders_zip', {
+      projectId: project.value.id,
+      destination: dest,
+      customTexts,
+    })
+    statusMsg.value = `Archive complète (vidéos + textes réseaux sociaux) enregistrée : ${dest}`
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveVideoWithSocialText(
+  sourcePath: string,
+  defaultName: string,
+  episodeId?: string,
+  platformId?: string,
+) {
+  const dest = await saveFile('Enregistrer la vidéo MP4', defaultName, ['mp4'])
+  if (!dest) return
+  await invokeCommand('export_file_to_destination', {
+    sourcePath,
+    destinationPath: dest,
+  })
+  const epId = episodeId || selectedEpisodeId.value
+  const platId = platformId || activeSocialPlatformId.value
+  const key = `${epId}:${platId}`
+  const text =
+    editedSocialTexts.value[key] ||
+    socialPacks.value.find((p) => p.platformId === platId)?.formattedText ||
+    ''
+  if (text.trim()) {
+    const txtDest = dest.replace(/\.mp4$/i, '') + '-reseaux-sociaux.txt'
+    await invokeCommand('write_social_text_file', {
+      destination: txtDest,
+      content: text,
+    })
+    statusMsg.value = `Vidéo et texte social enregistrés : ${dest}`
+  } else {
+    statusMsg.value = `Vidéo enregistrée : ${dest}`
   }
 }
 
@@ -592,6 +715,12 @@ onUnmounted(() => {
               <UButton color="primary" icon="i-lucide-play" :loading="busy" @click="handleStartRender">
                 Lancer le rendu MP4 (H.264/AAC)
               </UButton>
+              <UButton variant="soft" color="primary" icon="i-lucide-layers" :loading="busy" @click="handleRenderAllEpisodes">
+                Tout rendre ({{ script?.episodes.length ?? 0 }} parties)
+              </UButton>
+              <UButton variant="soft" color="success" icon="i-lucide-archive" :loading="busy" @click="handleDownloadAllPartsZip">
+                Tout télécharger (.zip + textes sociaux)
+              </UButton>
               <UButton variant="soft" icon="i-lucide-eye" :loading="busy" @click="handlePreviewRender">
                 Aperçu rapide
               </UButton>
@@ -612,6 +741,105 @@ onUnmounted(() => {
               :title="qaReport.passed ? 'QA validée' : 'Avertissements QA détectés'"
               :description="qaReport.issues?.map((i: any) => i.message).join(' · ') || 'Aucun problème bloquant.'"
             />
+          </UCard>
+
+          <!-- Textes Réseaux Sociaux (Titre, Description, Hashtags) -->
+          <UCard v-if="socialPacks.length > 0" class="border-gray-800 bg-gray-900/70">
+            <template #header>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-semibold text-white">
+                  Textes Réseaux Sociaux — Partie {{ currentEpisode?.number ?? 1 }}
+                </h3>
+                <div class="flex flex-wrap gap-1">
+                  <UButton
+                    v-for="pack in socialPacks"
+                    :key="pack.platformId"
+                    size="xs"
+                    :variant="activeSocialPlatformId === pack.platformId ? 'solid' : 'ghost'"
+                    :color="activeSocialPlatformId === pack.platformId ? 'primary' : 'neutral'"
+                    @click="activeSocialPlatformId = pack.platformId"
+                  >
+                    {{ pack.platformName }}
+                  </UButton>
+                </div>
+              </div>
+            </template>
+            <div v-if="selectedEpisodeId" class="space-y-3">
+              <p class="text-xs text-gray-400">
+                Ce texte (titre, description, hashtags) est modifiable et sera enregistré automatiquement avec votre vidéo lors du téléchargement.
+              </p>
+              <UTextarea
+                :model-value="editedSocialTexts[`${selectedEpisodeId}:${activeSocialPlatformId}`] || ''"
+                :rows="8"
+                class="w-full font-mono text-xs"
+                @update:model-value="(val: string) => { editedSocialTexts[`${selectedEpisodeId}:${activeSocialPlatformId}`] = val }"
+              />
+              <div class="flex flex-wrap gap-2">
+                <UButton
+                  size="xs"
+                  variant="soft"
+                  icon="i-lucide-copy"
+                  @click="async () => {
+                    const txt = editedSocialTexts[`${selectedEpisodeId}:${activeSocialPlatformId}`] || ''
+                    await navigator.clipboard.writeText(txt)
+                    statusMsg = 'Texte social copié dans le presse-papiers.'
+                  }"
+                >
+                  Copier le texte
+                </UButton>
+                <UButton
+                  size="xs"
+                  variant="soft"
+                  color="primary"
+                  icon="i-lucide-file-text"
+                  @click="async () => {
+                    const txt = editedSocialTexts[`${selectedEpisodeId}:${activeSocialPlatformId}`] || ''
+                    const dest = await saveFile('Enregistrer le texte social', `partie-${currentEpisode?.number ?? 1}-reseaux-sociaux.txt`, ['txt'])
+                    if (!dest) return
+                    await invokeCommand('write_social_text_file', { destination: dest, content: txt })
+                    statusMsg = `Texte enregistré : ${dest}`
+                  }"
+                >
+                  Télécharger .txt
+                </UButton>
+              </div>
+            </div>
+          </UCard>
+
+          <!-- Toutes les parties rendues -->
+          <UCard v-if="renderedParts.length > 0" class="border-gray-800 bg-gray-900/70">
+            <template #header>
+              <div class="flex items-center justify-between">
+                <h3 class="font-semibold text-white">Toutes les parties prêtes ({{ renderedParts.length }})</h3>
+                <UButton size="xs" variant="ghost" icon="i-lucide-refresh-cw" @click="project && loadRenderedParts(project.id)">
+                  Actualiser
+                </UButton>
+              </div>
+            </template>
+            <div class="space-y-2">
+              <div
+                v-for="part in renderedParts"
+                :key="`${part.episodeId}:${part.platformId}`"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-950/60 p-3 text-xs"
+              >
+                <div>
+                  <p class="font-semibold text-white">
+                    Partie {{ part.episodeNumber }} — {{ part.episodeTitle }}
+                  </p>
+                  <p class="text-gray-400">
+                    {{ part.platformName }} · {{ (part.fileSizeBytes / (1024 * 1024)).toFixed(1) }} Mo
+                  </p>
+                </div>
+                <UButton
+                  size="xs"
+                  color="primary"
+                  icon="i-lucide-download"
+                  @click="saveVideoWithSocialText(part.videoPath, `partie-${part.episodeNumber}-${part.platformSlug}.mp4`, part.episodeId, part.platformId)"
+                >
+                  Télécharger MP4 + texte
+                </UButton>
+              </div>
+            </div>
           </UCard>
 
           <UCard class="border-gray-800 bg-gray-900/70">

@@ -37,9 +37,47 @@ struct DesktopInfo {
 struct ModelsPackStatus {
     models_dir: String,
     kokoro_ready: bool,
+    supertonic_ready: bool,
+    tinyasr_ready: bool,
+    separation_ready: bool,
     hf_ready: bool,
     torch_ready: bool,
     ready: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceCheckItem {
+    id: String,
+    label: String,
+    ok: bool,
+    detail: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemediationAction {
+    id: String,
+    label: String,
+    description: String,
+    command: String,
+    cwd: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServicesAndModelsDiagnostic {
+    services: Vec<ServiceCheckItem>,
+    models: ModelsPackStatus,
+    remediations: Vec<RemediationAction>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShellCommandResult {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
 }
 
 #[tauri::command]
@@ -61,14 +99,32 @@ fn compute_models_status(data_dir: &Path) -> ModelsPackStatus {
     let kokoro_model = models_dir.join("kokoro").join("kokoro-v1.0.onnx");
     let kokoro_voices = models_dir.join("kokoro").join("voices-v1.0.bin");
     let kokoro_ready = kokoro_model.is_file() && kokoro_voices.is_file();
+    let supertonic_ready = models_dir.join("supertonic3").exists()
+        || std::env::var_os("SUPERTONIC_CACHE_DIR")
+            .map(|p| PathBuf::from(p).exists())
+            .unwrap_or(false);
+    let tinyasr_ready = models_dir.join("tinyasr").join("silero_vad.onnx").is_file()
+        || std::env::var_os("TINYASR_MODELS_DIR")
+            .map(|p| PathBuf::from(p).join("silero_vad.onnx").is_file())
+            .unwrap_or(false);
+    let separation_ready = models_dir
+        .join("audio-separator")
+        .join("Kim_Vocal_2.onnx")
+        .is_file()
+        || std::env::var_os("SEPARATION_MODELS_DIR")
+            .map(|p| PathBuf::from(p).join("Kim_Vocal_2.onnx").is_file())
+            .unwrap_or(false);
     let hf_ready = models_dir.join("huggingface").exists();
     let torch_ready = models_dir.join("torch").exists();
     ModelsPackStatus {
         models_dir: models_dir.to_string_lossy().to_string(),
         kokoro_ready,
+        supertonic_ready,
+        tinyasr_ready,
+        separation_ready,
         hf_ready,
         torch_ready,
-        ready: kokoro_ready || hf_ready || torch_ready,
+        ready: kokoro_ready || supertonic_ready || tinyasr_ready || separation_ready || hf_ready,
     }
 }
 
@@ -160,7 +216,15 @@ fn extract_models_archive(archive_path: &Path, data_dir: &Path) -> Result<(), St
             return Err("L'extraction tar.gz du pack de modèles a échoué".to_string());
         }
         // If archive didn't contain a top-level "models/" folder, check common subdirs
-        for sub in ["kokoro", "huggingface", "torch", "cache", "tinyasr"] {
+        for sub in [
+            "kokoro",
+            "huggingface",
+            "torch",
+            "cache",
+            "tinyasr",
+            "supertonic3",
+            "audio-separator",
+        ] {
             let direct = data_dir.join(sub);
             let target = models_dir.join(sub);
             if direct.exists() && !target.exists() {
@@ -180,6 +244,208 @@ fn get_models_status(app: AppHandle) -> ModelsPackStatus {
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("./ngom_data"));
     compute_models_status(&data_dir)
+}
+
+async fn check_http_health(url: &str) -> (bool, String) {
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return (false, format!("Client HTTP: {e}")),
+    };
+    match client.get(format!("{}/health", url.trim_end_matches('/'))).send().await {
+        Ok(resp) if resp.status().is_success() => (true, format!("En ligne ({})", resp.status())),
+        Ok(resp) => (false, format!("Erreur HTTP {}", resp.status())),
+        Err(e) => (false, format!("Hors ligne ({e})")),
+    }
+}
+
+fn check_binary_in_path_or_res(app: &AppHandle, name: &str, env_override: Option<&str>) -> (bool, String) {
+    if let Some(env_key) = env_override {
+        if let Some(val) = std::env::var_os(env_key) {
+            let p = PathBuf::from(&val);
+            if p.is_file() {
+                return (true, p.to_string_lossy().to_string());
+            }
+        }
+    }
+    let exe_suffix = std::env::consts::EXE_SUFFIX;
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let candidate = res_dir.join("bin").join(format!("{name}{exe_suffix}"));
+        if candidate.is_file() {
+            return (true, candidate.to_string_lossy().to_string());
+        }
+    }
+    let check_cmd = if cfg!(windows) { "where" } else { "which" };
+    if let Ok(out) = Command::new(check_cmd).arg(name).output() {
+        if out.status.success() {
+            let path = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string();
+            if !path.is_empty() {
+                return (true, path);
+            }
+        }
+    }
+    (false, format!("{name} introuvable dans PATH ou resources/bin"))
+}
+
+#[tauri::command]
+async fn check_services_and_models(
+    app: AppHandle,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<ServicesAndModelsDiagnostic, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("./ngom_data"));
+    let models = compute_models_status(&data_dir);
+
+    let (api_ok, api_detail) = check_http_health(&state.api_url).await;
+    let (worker_ok, worker_detail) = check_http_health(&state.worker_url).await;
+    let (ffmpeg_ok, ffmpeg_detail) =
+        check_binary_in_path_or_res(&app, "ffmpeg", Some("STORY_CREATOR_FFMPEG_PATH"));
+    let (ffprobe_ok, ffprobe_detail) =
+        check_binary_in_path_or_res(&app, "ffprobe", Some("STORY_CREATOR_FFPROBE_PATH"));
+    let (deno_ok, deno_detail) = check_binary_in_path_or_res(&app, "deno", None);
+
+    let services = vec![
+        ServiceCheckItem {
+            id: "ngom-api".into(),
+            label: format!("API Rust ({})", state.api_url),
+            ok: api_ok,
+            detail: api_detail,
+        },
+        ServiceCheckItem {
+            id: "worker".into(),
+            label: format!("Worker IA Python ({})", state.worker_url),
+            ok: worker_ok,
+            detail: worker_detail,
+        },
+        ServiceCheckItem {
+            id: "ffmpeg".into(),
+            label: "FFmpeg".into(),
+            ok: ffmpeg_ok,
+            detail: ffmpeg_detail,
+        },
+        ServiceCheckItem {
+            id: "ffprobe".into(),
+            label: "FFprobe".into(),
+            ok: ffprobe_ok,
+            detail: ffprobe_detail,
+        },
+        ServiceCheckItem {
+            id: "deno".into(),
+            label: "Deno (YouTube JS)".into(),
+            ok: deno_ok,
+            detail: deno_detail,
+        },
+    ];
+
+    let mut remediations = Vec::new();
+    if !worker_ok {
+        let cmd = if cfg!(windows) {
+            "worker\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+        } else {
+            "worker/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000"
+        };
+        remediations.push(RemediationAction {
+            id: "start-worker".into(),
+            label: "Démarrer le Worker IA Python".into(),
+            description: "Lance manuellement le serveur FastAPI du worker IA sur le port 8000.".into(),
+            command: cmd.into(),
+            cwd: None,
+        });
+        remediations.push(RemediationAction {
+            id: "install-worker-deps".into(),
+            label: "Installer / réparer les dépendances du Worker".into(),
+            description: "Installe audio-separator, supertonic, neutts et kokoro-onnx dans worker/.venv.".into(),
+            command: "worker/.venv/bin/pip install -r worker/requirements.txt && worker/.venv/bin/pip install git+https://github.com/neuphonic/neutts.git".into(),
+            cwd: None,
+        });
+    }
+    if !ffmpeg_ok || !ffprobe_ok {
+        remediations.push(RemediationAction {
+            id: "fetch-ffmpeg".into(),
+            label: "Télécharger FFmpeg / FFprobe".into(),
+            description: "Télécharge les binaires FFmpeg et FFprobe dans src-tauri/binaries.".into(),
+            command: "node scripts/fetch-ffmpeg.mjs".into(),
+            cwd: None,
+        });
+    }
+    if !models.ready || !models.supertonic_ready || !models.separation_ready || !models.tinyasr_ready {
+        remediations.push(RemediationAction {
+            id: "preload-models".into(),
+            label: "Précharger les modèles IA locaux".into(),
+            description: "Télécharge Supertonic 3, Kokoro ONNX, NeuTTS Mini et Kim_Vocal_2.onnx dans le cache local.".into(),
+            command: "worker/.venv/bin/python worker/scripts/preload_models.py".into(),
+            cwd: None,
+        });
+    }
+
+    Ok(ServicesAndModelsDiagnostic {
+        services,
+        models,
+        remediations,
+    })
+}
+
+#[tauri::command]
+async fn restart_local_worker(
+    app: AppHandle,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<bool, String> {
+    if let Ok(mut guard) = state.worker_child.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+        }
+    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("./ngom_data"));
+    let media_dir = state.media_dir.clone();
+    if let Some(child) = spawn_local_worker(&app, &data_dir, &media_dir) {
+        if let Ok(mut guard) = state.worker_child.lock() {
+            *guard = Some(child);
+        }
+        if let Ok(mut spawned) = state.local_worker_spawned.lock() {
+            *spawned = true;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+async fn run_validated_shell_command(
+    app: AppHandle,
+    command: String,
+    cwd: Option<String>,
+) -> Result<ShellCommandResult, String> {
+    use tauri_plugin_shell::ShellExt;
+
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("La commande ne peut pas être vide.".into());
+    }
+    let mut cmd = if cfg!(windows) {
+        app.shell().command("cmd").args(["/C", trimmed])
+    } else {
+        app.shell().command("sh").args(["-c", trimmed])
+    };
+    if let Some(dir) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        cmd = cmd.current_dir(PathBuf::from(dir));
+    }
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Erreur exécution shell: {e}"))?;
+
+    Ok(ShellCommandResult {
+        exit_code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+    })
 }
 
 #[tauri::command]
@@ -705,6 +971,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_desktop_info,
             get_models_status,
+            check_services_and_models,
+            restart_local_worker,
+            run_validated_shell_command,
             import_models_pack_from_file,
             download_models_pack_from_github,
             export_file_to_destination,
@@ -837,6 +1106,10 @@ pub fn run() {
             story_core::commands::render::render_start,
             story_core::commands::render::render_preview,
             story_core::commands::render::render_validate,
+            story_core::commands::render::episode_social_pack,
+            story_core::commands::render::project_rendered_parts,
+            story_core::commands::render::project_export_renders_zip,
+            story_core::commands::render::write_social_text_file,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

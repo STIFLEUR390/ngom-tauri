@@ -19,9 +19,8 @@ jobs:
             args: '--bundles deb'
           - platform: windows-latest
             args: '--bundles nsis'
-          # macOS runner disabled for now due to GitHub Actions runner queue/availability
-          # - platform: macos-15
-          #   args: '--bundles dmg,app'
+          - platform: macos-latest
+            args: '--bundles dmg,app'
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -53,9 +52,14 @@ jobs:
           brew install espeak-ng rubberband libsndfile ffmpeg
 
       - name: Install Python worker dependencies & PyInstaller
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          python -m pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            python -m pip install torch torchaudio torchvision
+          else
+            python -m pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
+          fi
           python -m pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r worker/requirements.txt
           python -m pip install git+https://github.com/neuphonic/neutts.git pyinstaller
 

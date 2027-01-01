@@ -33,9 +33,39 @@ import type {
 type ModelsPackStatus = {
   modelsDir: string
   kokoroReady: boolean
+  supertonicReady: boolean
+  tinyasrReady: boolean
+  separationReady: boolean
   hfReady: boolean
   torchReady: boolean
   ready: boolean
+}
+
+type ServiceCheckItem = {
+  id: string
+  label: string
+  ok: boolean
+  detail: string
+}
+
+type RemediationAction = {
+  id: string
+  label: string
+  description: string
+  command: string
+  cwd?: string | null
+}
+
+type ServicesAndModelsDiagnostic = {
+  services: ServiceCheckItem[]
+  models: ModelsPackStatus
+  remediations: RemediationAction[]
+}
+
+type ShellCommandResult = {
+  exitCode: number
+  stdout: string
+  stderr: string
 }
 
 const providers = ref<ProviderConfig[]>([])
@@ -44,6 +74,17 @@ const styles = ref<StylePreset[]>([])
 const binaries = ref<BinariesDiagnostic | null>(null)
 const systemDiag = ref<SystemDiagnostic | null>(null)
 const modelsPack = ref<ModelsPackStatus | null>(null)
+const servicesDiag = ref<ServicesAndModelsDiagnostic | null>(null)
+const checkingServices = ref(false)
+const restartingWorker = ref(false)
+const shellModalOpen = ref(false)
+const pendingShellTitle = ref('')
+const pendingShellDesc = ref('')
+const pendingShellCmd = ref('')
+const pendingShellCwd = ref('')
+const runningShell = ref(false)
+const shellOutput = ref<ShellCommandResult | null>(null)
+
 const customModelsUrl = ref('')
 const importingModels = ref(false)
 const downloadingModels = ref(false)
@@ -63,6 +104,64 @@ async function refreshModelsStatus() {
     modelsPack.value = await invokeCommand<ModelsPackStatus>('get_models_status')
   } catch {
     // ignore outside Tauri
+  }
+}
+
+async function refreshServicesAndModels() {
+  checkingServices.value = true
+  try {
+    const diag = await invokeCommand<ServicesAndModelsDiagnostic>('check_services_and_models')
+    servicesDiag.value = diag
+    modelsPack.value = diag.models
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    checkingServices.value = false
+  }
+}
+
+async function handleRestartWorker() {
+  restartingWorker.value = true
+  errorMsg.value = null
+  try {
+    const ok = await invokeCommand<boolean>('restart_local_worker')
+    statusMsg.value = ok
+      ? 'Worker IA Python relancé. Vérification en cours...'
+      : 'Impossible de lancer le worker automatiquement (utilisez une action de remédiation ci-dessous).'
+    setTimeout(() => {
+      refreshServicesAndModels()
+    }, 2000)
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    restartingWorker.value = false
+  }
+}
+
+function openShellConfirmation(action: RemediationAction) {
+  pendingShellTitle.value = action.label
+  pendingShellDesc.value = action.description
+  pendingShellCmd.value = action.command
+  pendingShellCwd.value = action.cwd ?? ''
+  shellOutput.value = null
+  shellModalOpen.value = true
+}
+
+async function executeValidatedShellCommand() {
+  if (!pendingShellCmd.value.trim()) return
+  runningShell.value = true
+  shellOutput.value = null
+  errorMsg.value = null
+  try {
+    shellOutput.value = await invokeCommand<ShellCommandResult>('run_validated_shell_command', {
+      command: pendingShellCmd.value,
+      cwd: pendingShellCwd.value.trim() || null,
+    })
+    await refreshServicesAndModels()
+  } catch (err) {
+    errorMsg.value = getIpcErrorMessage(err)
+  } finally {
+    runningShell.value = false
   }
 }
 
@@ -439,6 +538,127 @@ onMounted(() => {
       </div>
     </UCard>
 
+    <!-- Diagnostic Services & Remédiation Shell -->
+    <UCard class="border-gray-800 bg-gray-900/70">
+      <template #header>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <UIcon name="i-lucide-activity" class="size-5 text-primary-400" />
+            <h2 class="font-semibold text-white">Santé des Services & Remédiation guidée</h2>
+          </div>
+          <div class="flex items-center gap-2">
+            <UButton
+              size="xs"
+              variant="soft"
+              icon="i-lucide-refresh-cw"
+              :loading="checkingServices"
+              @click="refreshServicesAndModels"
+            >
+              Vérifier services & modèles
+            </UButton>
+            <UButton
+              size="xs"
+              color="primary"
+              variant="soft"
+              icon="i-lucide-rotate-cw"
+              :loading="restartingWorker"
+              @click="handleRestartWorker"
+            >
+              Relancer Worker IA
+            </UButton>
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="soft"
+              icon="i-lucide-terminal"
+              @click="openShellConfirmation({ id: 'custom', label: 'Exécuter une commande shell', description: 'Saisissez ou vérifiez la commande avant de la valider.', command: 'worker/.venv/bin/python --version' })"
+            >
+              Commande manuelle...
+            </UButton>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="servicesDiag" class="space-y-4 text-sm">
+        <div class="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
+          <div
+            v-for="svc in servicesDiag.services"
+            :key="svc.id"
+            class="flex items-start justify-between gap-2 rounded-lg border border-gray-800 bg-gray-950/60 p-3 text-xs"
+          >
+            <div class="min-w-0">
+              <p class="font-medium text-white">{{ svc.label }}</p>
+              <p class="text-gray-400 break-all">{{ svc.detail }}</p>
+            </div>
+            <UBadge :color="svc.ok ? 'success' : 'error'" size="xs">
+              {{ svc.ok ? 'OK' : 'Inactif' }}
+            </UBadge>
+          </div>
+        </div>
+
+        <div v-if="servicesDiag.remediations.length > 0" class="space-y-2">
+          <p class="text-xs font-medium text-amber-300">
+            Actions de remédiation recommandées (validation requise avant exécution) :
+          </p>
+          <div
+            v-for="rem in servicesDiag.remediations"
+            :key="rem.id"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-950/20 p-3 text-xs"
+          >
+            <div class="space-y-0.5">
+              <p class="font-semibold text-white">{{ rem.label }}</p>
+              <p class="text-gray-300">{{ rem.description }}</p>
+              <code class="block text-[11px] text-primary-300">{{ rem.command }}</code>
+            </div>
+            <UButton
+              size="xs"
+              color="warning"
+              icon="i-lucide-terminal"
+              @click="openShellConfirmation(rem)"
+            >
+              Préparer & valider
+            </UButton>
+          </div>
+        </div>
+      </div>
+      <div v-else class="text-xs text-gray-400">
+        Cliquez sur « Vérifier services & modèles » pour contrôler l'API Rust, le Worker IA Python, FFmpeg, Deno et tous les modèles locaux.
+      </div>
+    </UCard>
+
+    <!-- Modal de confirmation de commande Shell (tauri-plugin-shell) -->
+    <UModal v-model:open="shellModalOpen" :title="pendingShellTitle || 'Valider la commande shell'">
+      <template #body>
+        <div class="space-y-3 text-sm">
+          <p class="text-xs text-gray-300">{{ pendingShellDesc }}</p>
+          <UFormField label="Commande à exécuter (modifiable)">
+            <UTextarea v-model="pendingShellCmd" :rows="3" class="w-full font-mono text-xs" />
+          </UFormField>
+          <UFormField label="Répertoire de travail (optionnel)">
+            <UInput v-model="pendingShellCwd" placeholder="(dossier par défaut)" class="w-full font-mono text-xs" />
+          </UFormField>
+          <div v-if="shellOutput" class="space-y-2 rounded-lg border border-gray-800 bg-gray-950 p-3 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-white">Résultat</span>
+              <UBadge :color="shellOutput.exitCode === 0 ? 'success' : 'error'" size="xs">
+                Code {{ shellOutput.exitCode }}
+              </UBadge>
+            </div>
+            <pre v-if="shellOutput.stdout" class="max-h-40 overflow-auto whitespace-pre-wrap text-emerald-300">{{ shellOutput.stdout }}</pre>
+            <pre v-if="shellOutput.stderr" class="max-h-40 overflow-auto whitespace-pre-wrap text-amber-300">{{ shellOutput.stderr }}</pre>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton variant="ghost" color="neutral" @click="shellModalOpen = false">Fermer</UButton>
+          <UButton color="primary" icon="i-lucide-play" :loading="runningShell" @click="executeValidatedShellCommand">
+            Valider et exécuter
+          </UButton>
+        </div>
+      </template>
+    </UModal>
+
     <!-- Pack de Modèles IA Hors-Ligne -->
     <UCard class="border-gray-800 bg-gray-900/70">
       <template #header>
@@ -455,14 +675,20 @@ onMounted(() => {
 
       <div class="space-y-4 text-sm">
         <div v-if="modelsPack" class="flex flex-wrap gap-2 text-xs">
+          <UBadge :color="modelsPack.supertonicReady ? 'success' : 'neutral'" variant="soft">
+            Supertonic 3 : {{ modelsPack.supertonicReady ? 'OK' : 'Absent' }}
+          </UBadge>
           <UBadge :color="modelsPack.kokoroReady ? 'success' : 'neutral'" variant="soft">
             Kokoro ONNX : {{ modelsPack.kokoroReady ? 'OK' : 'Absent' }}
           </UBadge>
-          <UBadge :color="modelsPack.hfReady ? 'success' : 'neutral'" variant="soft">
-            HuggingFace (Whisper/NeuTTS) : {{ modelsPack.hfReady ? 'OK' : 'Absent' }}
+          <UBadge :color="modelsPack.tinyasrReady ? 'success' : 'neutral'" variant="soft">
+            TinyASR (7 langues) : {{ modelsPack.tinyasrReady ? 'OK' : 'Absent' }}
           </UBadge>
-          <UBadge :color="modelsPack.torchReady ? 'success' : 'neutral'" variant="soft">
-            PyTorch (Demucs) : {{ modelsPack.torchReady ? 'OK' : 'Absent' }}
+          <UBadge :color="modelsPack.separationReady ? 'success' : 'neutral'" variant="soft">
+            MDX-Net (Kim_Vocal_2) : {{ modelsPack.separationReady ? 'OK' : 'Absent' }}
+          </UBadge>
+          <UBadge :color="modelsPack.hfReady ? 'success' : 'neutral'" variant="soft">
+            NeuTTS / Pyannote : {{ modelsPack.hfReady ? 'OK' : 'Absent' }}
           </UBadge>
         </div>
         <p v-if="modelsPack" class="text-xs text-gray-400">

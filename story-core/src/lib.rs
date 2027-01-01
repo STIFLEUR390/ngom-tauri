@@ -23,6 +23,7 @@ mod script;
 mod secrets;
 pub mod security;
 mod seed;
+mod social;
 mod soundtrack;
 mod state;
 mod storage;

@@ -72,3 +72,50 @@ pub fn render_validate(
         subtitle.as_ref(),
     )
 }
+
+#[tauri::command]
+pub fn episode_social_pack(
+    episode_id: String,
+    state: State<'_, AppState>,
+) -> ApiResult<Vec<crate::social::SocialPostPack>> {
+    let connection = lock_db(&state)?;
+    crate::social::build_episode_social_packs(&connection, &episode_id)
+}
+
+#[tauri::command]
+pub fn project_rendered_parts(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> ApiResult<Vec<crate::social::RenderedPartInfo>> {
+    let connection = lock_db(&state)?;
+    crate::social::list_project_rendered_parts(&connection, &state.paths, &project_id)
+}
+
+#[tauri::command]
+pub fn project_export_renders_zip(
+    project_id: String,
+    destination: String,
+    custom_texts: Option<Vec<crate::social::CustomSocialOverride>>,
+    state: State<'_, AppState>,
+) -> ApiResult<String> {
+    let connection = lock_db(&state)?;
+    crate::social::export_project_renders_zip(
+        &connection,
+        &state.paths,
+        &project_id,
+        &destination,
+        custom_texts,
+    )
+}
+
+#[tauri::command]
+pub fn write_social_text_file(destination: String, content: String) -> ApiResult<String> {
+    let dest = std::path::PathBuf::from(destination.trim());
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(&dest, content.as_bytes())?;
+    Ok(dest.to_string_lossy().to_string())
+}

@@ -9,6 +9,7 @@
     "opener:default",
     "dialog:default",
     "notification:default",
+    "updater:default",
     "log:default",
     "mcp-bridge:default"
   ]
