@@ -47,6 +47,7 @@ import {
 } from '~/lib/ipc/types'
 
 const route = useRoute()
+const notify = useNotify()
 
 const projects = ref<Project[]>([])
 const selectedProjectId = ref<string>((route.query.projectId as string) || '')
@@ -101,7 +102,6 @@ const newRuleReplacement = ref('')
 
 const busy = ref(false)
 const errorMsg = ref<string | null>(null)
-const statusMsg = ref<string | null>(null)
 
 const tabs = [
   { label: 'Bible & Personnages', value: 'bible', icon: 'i-lucide-book-open' },
@@ -115,6 +115,10 @@ const activeTab = ref('storyboard')
 
 const currentEpisode = computed(() =>
   script.value?.episodes.find((e) => e.id === selectedEpisodeId.value) ?? null,
+)
+
+const activeJobsCount = computed(() =>
+  jobs.value.filter((j) => j.status === 'running' || j.status === 'queued').length,
 )
 
 async function loadInitial() {
@@ -212,9 +216,9 @@ async function handleSaveBible() {
       palette: bible.value.palette,
       summary: bible.value.summary,
     })
-    statusMsg.value = 'Bible du projet enregistrée.'
+    notify.success('Bible du projet enregistrée')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Bible', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -231,8 +235,9 @@ async function handleAddCharacter() {
     newCharName.value = ''
     newCharDesc.value = ''
     characters.value = await listCharacters(project.value.id)
+    notify.success('Personnage ajouté')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur', getIpcErrorMessage(err))
   }
 }
 
@@ -242,16 +247,16 @@ async function handleDeleteCharacter(id: string) {
     await deleteCharacter(id)
     characters.value = await listCharacters(project.value.id)
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur', getIpcErrorMessage(err))
   }
 }
 
 async function handleSaveLine(lineId: string, text: string) {
   try {
     script.value = await updateLine(lineId, { text })
-    statusMsg.value = 'Ligne mise à jour.'
+    notify.success('Ligne mise à jour')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur', getIpcErrorMessage(err))
   }
 }
 
@@ -259,8 +264,9 @@ async function handleRegenerateLine(lineId: string) {
   busy.value = true
   try {
     script.value = await regenerateLine(lineId, {})
+    notify.success('Ligne régénérée')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -271,9 +277,9 @@ async function handleGenerateStoryboard() {
   busy.value = true
   try {
     storyboard.value = await generateStoryboard(selectedEpisodeId.value)
-    statusMsg.value = 'Storyboard généré.'
+    notify.success('Storyboard généré')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Storyboard', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -285,9 +291,9 @@ async function handleGenerateImages() {
   try {
     await generateEpisodeImages(selectedEpisodeId.value)
     storyboard.value = await getStoryboard(selectedEpisodeId.value)
-    statusMsg.value = 'Images de l’épisode générées.'
+    notify.success('Images de l’épisode générées')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Images', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -297,8 +303,9 @@ async function handleRegenerateShotImage(shotId: string) {
   busy.value = true
   try {
     storyboard.value = await regenerateShotImage(shotId, {})
+    notify.success('Image du plan régénérée')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -308,8 +315,9 @@ async function handleRegenerateShotPrompt(shotId: string) {
   busy.value = true
   try {
     storyboard.value = await regenerateShotPrompt(shotId)
+    notify.success('Prompt du plan régénéré')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -323,9 +331,9 @@ async function handleGenerateVoices() {
       voiceProfileId: project.value?.voiceProfileId ?? null,
     })
     timings.value = await getEpisodeTimings(selectedEpisodeId.value)
-    statusMsg.value = 'Voix off générées avec succès.'
+    notify.success('Voix off générées avec succès')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Voix', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -341,8 +349,9 @@ async function handleAddRule() {
     })
     newRuleSource.value = ''
     newRuleReplacement.value = ''
+    notify.success('Règle ajoutée')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur', getIpcErrorMessage(err))
   }
 }
 
@@ -351,7 +360,7 @@ async function handleDeleteRule(ruleId: string) {
   try {
     pronunciationRules.value = await deletePronunciationRule(project.value.id, ruleId)
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur', getIpcErrorMessage(err))
   }
 }
 
@@ -374,9 +383,9 @@ async function handleSaveSubtitlesAndMix() {
       })
     }
     await mixEpisodeSoundtrack(selectedEpisodeId.value)
-    statusMsg.value = 'Sous-titres ASS et mixage bande son prêts.'
+    notify.success('Sous-titres ASS et mixage bande son prêts')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Audio/Sous-titres', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -395,9 +404,9 @@ async function handleStartRender() {
       jobs.value = await listJobs(project.value.id)
       await loadRenderedParts(project.value.id)
     }
-    statusMsg.value = 'Job de rendu ajouté à la file.'
+    notify.info('Job de rendu ajouté à la file')
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Rendu', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -415,9 +424,9 @@ async function handleRenderAllEpisodes() {
       })
     }
     jobs.value = await listJobs(project.value.id)
-    statusMsg.value = `${script.value.episodes.length} rendus ajoutés à la file.`
+    notify.info(`${script.value.episodes.length} rendus ajoutés à la file`)
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Rendu', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -442,9 +451,9 @@ async function handleDownloadAllPartsZip() {
       destination: dest,
       customTexts,
     })
-    statusMsg.value = `Archive complète (vidéos + textes réseaux sociaux) enregistrée : ${dest}`
+    notify.success('Archive complète enregistrée', dest)
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Export ZIP', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -475,9 +484,9 @@ async function saveVideoWithSocialText(
       destination: txtDest,
       content: text,
     })
-    statusMsg.value = `Vidéo et texte social enregistrés : ${dest}`
+    notify.success('Vidéo et texte social enregistrés', dest)
   } else {
-    statusMsg.value = `Vidéo enregistrée : ${dest}`
+    notify.success('Vidéo enregistrée', dest)
   }
 }
 
@@ -490,7 +499,7 @@ async function handlePreviewRender() {
       selectedPlatformIds.value[0] ?? 'tiktok',
     )
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur Aperçu', getIpcErrorMessage(err))
   } finally {
     busy.value = false
   }
@@ -505,9 +514,35 @@ async function handleValidateQa() {
       selectedPlatformIds.value[0] ?? 'tiktok',
     )
   } catch (err) {
-    errorMsg.value = getIpcErrorMessage(err)
+    notify.error('Erreur QA', getIpcErrorMessage(err))
   } finally {
     busy.value = false
+  }
+}
+
+async function copySocialText() {
+  const txt = editedSocialTexts.value[`${selectedEpisodeId.value}:${activeSocialPlatformId.value}`] || ''
+  await navigator.clipboard.writeText(txt)
+  notify.success('Texte social copié dans le presse-papiers')
+}
+
+async function downloadSocialText() {
+  const txt = editedSocialTexts.value[`${selectedEpisodeId.value}:${activeSocialPlatformId.value}`] || ''
+  const dest = await saveFile('Enregistrer le texte social', `partie-${currentEpisode.value?.number ?? 1}-reseaux-sociaux.txt`, ['txt'])
+  if (!dest) return
+  await invokeCommand('write_social_text_file', { destination: dest, content: txt })
+  notify.success('Texte enregistré', dest)
+}
+
+async function saveJobOutput(out: { platformId?: string; outputPath?: string }) {
+  if (!out.outputPath) return
+  try {
+    const dest = await saveFile('Enregistrer la vidéo MP4', `${out.platformId ?? 'story'}.mp4`, ['mp4'])
+    if (!dest) return
+    await invokeCommand('export_file_to_destination', { sourcePath: out.outputPath, destinationPath: dest })
+    notify.success('Vidéo enregistrée', dest)
+  } catch (err) {
+    notify.error('Erreur', getIpcErrorMessage(err))
   }
 }
 
@@ -531,7 +566,7 @@ onMounted(async () => {
       else jobs.value.unshift(updated)
     })
   } catch {
-    // Running outside Tauri webview (e.g. plain browser dev)
+    // Running outside Tauri webview
   }
 })
 
@@ -541,39 +576,53 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div class="flex flex-wrap items-center justify-between gap-4">
+  <div class="space-y-5">
+    <!-- Sticky Studio Top Bar -->
+    <div class="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-gray-800/80 bg-gray-900/90 px-4 py-3 backdrop-blur">
       <div>
-        <h1 class="text-2xl font-bold text-white">Studio de Production</h1>
-        <p class="mt-1 text-sm text-gray-400">
-          Bible, scénario, storyboard, voix off, lexique de prononciation, sous-titres ASS et rendu 9:16.
+        <h1 class="text-lg font-bold text-white">Studio de Production 9:16</h1>
+        <p class="text-xs text-gray-400">
+          Bible, scénario, storyboard, voix off, sous-titres ASS et rendu multi-plateformes.
         </p>
       </div>
+
       <div class="flex flex-wrap items-center gap-2">
+        <UBadge
+          v-if="activeJobsCount > 0"
+          color="primary"
+          variant="subtle"
+          class="cursor-pointer"
+          @click="activeTab = 'render'"
+        >
+          <UIcon name="i-lucide-loader-2" class="mr-1 size-3 animate-spin" />
+          {{ activeJobsCount }} rendu(s) actif(s)
+        </UBadge>
+
         <USelect
           v-model="selectedProjectId"
           :items="projects.map((p) => ({ label: p.name, value: p.id }))"
           placeholder="Projet..."
-          class="w-56"
+          size="sm"
+          class="w-48"
         />
         <USelect
           v-if="script?.episodes.length"
           v-model="selectedEpisodeId"
           :items="script.episodes.map((e) => ({ label: e.title, value: e.id }))"
           placeholder="Épisode..."
-          class="w-56"
+          size="sm"
+          class="w-48"
         />
       </div>
     </div>
 
     <UAlert v-if="errorMsg" color="error" variant="soft" :title="errorMsg" icon="i-lucide-alert-circle" />
-    <UAlert v-if="statusMsg" color="success" variant="soft" :title="statusMsg" icon="i-lucide-check-circle" />
 
     <UTabs v-model="activeTab" :items="tabs" class="w-full">
       <template #content="{ item }">
         <!-- Bible -->
         <div v-if="item.value === 'bible'" class="mt-4 space-y-6">
-          <UCard v-if="bible" class="border-gray-800 bg-gray-900/70">
+          <UCard v-if="bible" class="border-gray-800/80 bg-gray-900/70">
             <template #header><h3 class="font-semibold text-white">Bible narrative</h3></template>
             <div class="grid gap-4 md:grid-cols-3">
               <UFormField label="Ton"><UInput v-model="bible.tone" class="w-full" /></UFormField>
@@ -588,17 +637,17 @@ onUnmounted(() => {
             </div>
           </UCard>
 
-          <UCard class="border-gray-800 bg-gray-900/70">
+          <UCard class="border-gray-800/80 bg-gray-900/70">
             <template #header><h3 class="font-semibold text-white">Personnages ({{ characters.length }})</h3></template>
             <div class="space-y-3">
               <div class="flex flex-wrap gap-2">
                 <UInput v-model="newCharName" placeholder="Nom du personnage" class="w-48" />
-                <UInput v-model="newCharDesc" placeholder="Description visuelle stable" class="flex-1 min-w-60" />
+                <UInput v-model="newCharDesc" placeholder="Description visuelle stable" class="min-w-60 flex-1" />
                 <UButton color="primary" @click="handleAddCharacter">Ajouter</UButton>
               </div>
               <div v-for="c in characters" :key="c.id" class="flex items-center justify-between rounded-lg border border-gray-800 bg-gray-950/60 p-3">
                 <div>
-                  <div class="font-medium text-white text-sm">{{ c.name }}</div>
+                  <div class="text-sm font-medium text-white">{{ c.name }}</div>
                   <div class="text-xs text-gray-400">{{ c.visualDescription }}</div>
                 </div>
                 <UButton size="xs" variant="ghost" color="error" icon="i-lucide-trash-2" @click="handleDeleteCharacter(c.id)" />
@@ -609,13 +658,13 @@ onUnmounted(() => {
 
         <!-- Scénario -->
         <div v-else-if="item.value === 'script'" class="mt-4 space-y-4">
-          <UCard v-if="currentEpisode" class="border-gray-800 bg-gray-900/70">
+          <UCard v-if="currentEpisode" class="border-gray-800/80 bg-gray-900/70">
             <template #header>
               <h3 class="font-semibold text-white">{{ currentEpisode.title }}</h3>
             </template>
             <div class="space-y-4">
               <div v-for="sc in currentEpisode.scenes" :key="sc.id" class="space-y-2 border-l-2 border-primary-500/40 pl-3">
-                <div class="font-medium text-white text-sm">{{ sc.title }}</div>
+                <div class="text-sm font-medium text-white">{{ sc.title }}</div>
                 <div v-for="line in sc.lines" :key="line.id" class="flex items-start gap-2">
                   <UBadge color="neutral" variant="soft" size="xs" class="mt-1 shrink-0">{{ line.speaker }}</UBadge>
                   <UInput v-model="line.text" class="flex-1" />
@@ -639,11 +688,11 @@ onUnmounted(() => {
           </div>
 
           <div v-if="storyboard" class="grid gap-4 md:grid-cols-3">
-            <UCard v-for="shot in storyboard.shots" :key="shot.id" class="border-gray-800 bg-gray-900/70">
+            <UCard v-for="shot in storyboard.shots" :key="shot.id" class="studio-list-item border-gray-800/80 bg-gray-900/70">
               <div class="space-y-2">
                 <div class="flex items-center justify-between text-xs">
                   <span class="font-semibold text-white">Plan #{{ shot.position }}</span>
-                  <span class="text-gray-400">{{ (shot.durationMs / 1000).toFixed(1) }} s</span>
+                  <UBadge color="neutral" variant="soft" size="xs">{{ (shot.durationMs / 1000).toFixed(1) }} s</UBadge>
                 </div>
                 <p class="text-xs text-gray-300 line-clamp-3">{{ shot.prompt }}</p>
                 <div class="flex gap-1.5 pt-2">
@@ -670,7 +719,7 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <UCard class="border-gray-800 bg-gray-900/70">
+          <UCard class="border-gray-800/80 bg-gray-900/70">
             <template #header><h3 class="font-semibold text-white">Lexique de prononciation</h3></template>
             <div class="space-y-3">
               <div class="flex flex-wrap gap-2">
@@ -688,8 +737,8 @@ onUnmounted(() => {
 
         <!-- Sous-titres & Audio -->
         <div v-else-if="item.value === 'audio'" class="mt-4 space-y-4">
-          <UCard v-if="subtitleStyle" class="border-gray-800 bg-gray-900/70">
-            <template #header><h3 class="font-semibold text-white">Style sous-titres ASS & Bande son</h3></template>
+          <UCard v-if="subtitleStyle" class="border-gray-800/80 bg-gray-900/70">
+            <template #header><h3 class="font-semibold text-white">Style sous-titres ASS &amp; Bande son</h3></template>
             <div class="grid gap-4 md:grid-cols-3">
               <UFormField label="Police"><UInput v-model="subtitleStyle.fontName" class="w-full" /></UFormField>
               <UFormField label="Taille"><UInput v-model.number="subtitleStyle.fontSize" type="number" class="w-full" /></UFormField>
@@ -701,7 +750,7 @@ onUnmounted(() => {
             </div>
             <div class="mt-4 flex justify-end">
               <UButton color="primary" :loading="busy" @click="handleSaveSubtitlesAndMix">
-                Générer ASS & Mixer bande son
+                Générer ASS &amp; Mixer bande son
               </UButton>
             </div>
           </UCard>
@@ -709,8 +758,8 @@ onUnmounted(() => {
 
         <!-- Rendu & Jobs -->
         <div v-else-if="item.value === 'render'" class="mt-4 space-y-6">
-          <UCard class="border-gray-800 bg-gray-900/70">
-            <template #header><h3 class="font-semibold text-white">Export vidéo 9:16 & QA</h3></template>
+          <UCard class="border-gray-800/80 bg-gray-900/70">
+            <template #header><h3 class="font-semibold text-white">Export vidéo 9:16 &amp; QA</h3></template>
             <div class="flex flex-wrap items-center gap-3">
               <UButton color="primary" icon="i-lucide-play" :loading="busy" @click="handleStartRender">
                 Lancer le rendu MP4 (H.264/AAC)
@@ -739,12 +788,12 @@ onUnmounted(() => {
               :color="qaReport.passed ? 'success' : 'warning'"
               variant="soft"
               :title="qaReport.passed ? 'QA validée' : 'Avertissements QA détectés'"
-              :description="qaReport.issues?.map((i: any) => i.message).join(' · ') || 'Aucun problème bloquant.'"
+              :description="qaReport.issues?.map((i: { message: string }) => i.message).join(' · ') || 'Aucun problème bloquant.'"
             />
           </UCard>
 
-          <!-- Textes Réseaux Sociaux (Titre, Description, Hashtags) -->
-          <UCard v-if="socialPacks.length > 0" class="border-gray-800 bg-gray-900/70">
+          <!-- Textes Réseaux Sociaux -->
+          <UCard v-if="socialPacks.length > 0" class="border-gray-800/80 bg-gray-900/70">
             <template #header>
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <h3 class="font-semibold text-white">
@@ -775,31 +824,10 @@ onUnmounted(() => {
                 @update:model-value="(val: string) => { editedSocialTexts[`${selectedEpisodeId}:${activeSocialPlatformId}`] = val }"
               />
               <div class="flex flex-wrap gap-2">
-                <UButton
-                  size="xs"
-                  variant="soft"
-                  icon="i-lucide-copy"
-                  @click="async () => {
-                    const txt = editedSocialTexts[`${selectedEpisodeId}:${activeSocialPlatformId}`] || ''
-                    await navigator.clipboard.writeText(txt)
-                    statusMsg = 'Texte social copié dans le presse-papiers.'
-                  }"
-                >
+                <UButton size="xs" variant="soft" icon="i-lucide-copy" @click="copySocialText">
                   Copier le texte
                 </UButton>
-                <UButton
-                  size="xs"
-                  variant="soft"
-                  color="primary"
-                  icon="i-lucide-file-text"
-                  @click="async () => {
-                    const txt = editedSocialTexts[`${selectedEpisodeId}:${activeSocialPlatformId}`] || ''
-                    const dest = await saveFile('Enregistrer le texte social', `partie-${currentEpisode?.number ?? 1}-reseaux-sociaux.txt`, ['txt'])
-                    if (!dest) return
-                    await invokeCommand('write_social_text_file', { destination: dest, content: txt })
-                    statusMsg = `Texte enregistré : ${dest}`
-                  }"
-                >
+                <UButton size="xs" variant="soft" color="primary" icon="i-lucide-file-text" @click="downloadSocialText">
                   Télécharger .txt
                 </UButton>
               </div>
@@ -807,7 +835,7 @@ onUnmounted(() => {
           </UCard>
 
           <!-- Toutes les parties rendues -->
-          <UCard v-if="renderedParts.length > 0" class="border-gray-800 bg-gray-900/70">
+          <UCard v-if="renderedParts.length > 0" class="border-gray-800/80 bg-gray-900/70">
             <template #header>
               <div class="flex items-center justify-between">
                 <h3 class="font-semibold text-white">Toutes les parties prêtes ({{ renderedParts.length }})</h3>
@@ -842,7 +870,8 @@ onUnmounted(() => {
             </div>
           </UCard>
 
-          <UCard class="border-gray-800 bg-gray-900/70">
+          <!-- File de jobs -->
+          <UCard class="border-gray-800/80 bg-gray-900/70">
             <template #header><h3 class="font-semibold text-white">File de jobs ({{ jobs.length }})</h3></template>
             <div class="space-y-2">
               <div
@@ -850,7 +879,7 @@ onUnmounted(() => {
                 :key="job.id"
                 class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-950/60 p-3 text-xs"
               >
-                <div class="space-y-1 flex-1 min-w-48">
+                <div class="min-w-48 flex-1 space-y-1">
                   <div class="flex items-center gap-2">
                     <span class="font-semibold text-white">{{ job.kind }}</span>
                     <UBadge :color="job.status === 'done' ? 'success' : job.status === 'error' ? 'error' : 'primary'" size="xs">
@@ -869,17 +898,7 @@ onUnmounted(() => {
                       size="xs"
                       color="primary"
                       icon="i-lucide-download"
-                      @click="async () => {
-                        if (!out.outputPath) return
-                        try {
-                          const dest = await saveFile('Enregistrer la vidéo MP4', `${out.platformId ?? 'story'}.mp4`, ['mp4'])
-                          if (!dest) return
-                          await invokeCommand('export_file_to_destination', { sourcePath: out.outputPath, destinationPath: dest })
-                          statusMsg = `Vidéo enregistrée : ${dest}`
-                        } catch (err) {
-                          errorMsg = getIpcErrorMessage(err)
-                        }
-                      }"
+                      @click="saveJobOutput(out)"
                     >
                       Enregistrer {{ out.platformId ?? 'MP4' }}
                     </UButton>

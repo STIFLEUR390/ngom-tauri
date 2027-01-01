@@ -1,2 +1,45 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
+
+:root {
+  color-scheme: dark;
+  --brand-accent: #10b981;
+  accent-color: var(--brand-accent);
+}
+
+html,
+body {
+  background-color: #030712;
+  color: #f3f4f6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Subtle studio scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(75, 85, 99, 0.55) transparent;
+}
+
+/* Isolate layout/paint for long segment or card lists */
+.studio-list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
+}
+
+@supports not (content-visibility: auto) {
+  .studio-list-item {
+    contain: layout style paint;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

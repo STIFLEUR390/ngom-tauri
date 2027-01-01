@@ -830,12 +830,39 @@ fn spawn_local_worker(app: &AppHandle, data_dir: &Path, media_dir: &Path) -> Opt
     }
 }
 
+const DEFAULT_SENTRY_DSN: &str =
+    "https://997458c072cf44dd812335e6545a4cca@rustrak-api.applix.fr/14";
+
+fn resolve_sentry_dsn() -> String {
+    std::env::var("SENTRY_DSN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_SENTRY_DSN.to_string())
+}
+
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
-        )
+    let sentry_dsn = resolve_sentry_dsn();
+    let sentry_env = std::env::var("SENTRY_ENVIRONMENT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "desktop".to_string());
+
+    let mut sentry_opts = sentry::ClientOptions::new().traces_sample_rate(0.2);
+    sentry_opts.release = sentry::release_name!();
+    sentry_opts.environment = Some(sentry_env.clone().into());
+    let _sentry_guard = sentry::init((Some(sentry_dsn.clone()), sentry_opts));
+
+    use tracing_subscriber::filter::LevelFilter;
+    use tracing_subscriber::prelude::*;
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info".into());
+    let _ = tracing_subscriber::registry()
+        .with(env_filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(sentry::integrations::tracing::SpanLayer::new().with_filter(LevelFilter::INFO))
+        .with(sentry::integrations::tracing::LogLayer::new().with_filter(LevelFilter::INFO))
         .try_init();
 
     let mut builder = tauri::Builder::default();
@@ -864,7 +891,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -922,8 +949,8 @@ pub fn run() {
                 default_translation_provider: std::env::var("TRANSLATION_PROVIDER")
                     .unwrap_or_else(|_| "local".to_string()),
                 allow_private_urls: true,
-                sentry_dsn: std::env::var("SENTRY_DSN").ok().filter(|s| !s.trim().is_empty()),
-                sentry_environment: "desktop".to_string(),
+                sentry_dsn: Some(resolve_sentry_dsn()),
+                sentry_environment: sentry_env.clone(),
             };
 
             app.manage(DesktopState {

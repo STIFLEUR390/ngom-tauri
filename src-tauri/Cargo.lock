@@ -2938,6 +2938,7 @@ dependencies = [
  "futures-util",
  "ngom-api",
  "reqwest 0.13.6",
+ "sentry",
  "serde",
  "serde_json",
  "story-core",

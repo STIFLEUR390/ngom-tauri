@@ -1,78 +1,55 @@
+<script setup lang="ts">
+useHead({
+  htmlAttrs: {
+    class: 'dark',
+  },
+})
+
+const mobileMenuOpen = ref(false)
+</script>
+
 <template>
   <UApp>
-    <div class="min-h-screen bg-gray-950 text-gray-100">
-      <header class="border-b border-gray-800 bg-gray-900/70 backdrop-blur sticky top-0 z-40">
-        <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3">
-          <div class="flex items-center gap-6">
-            <NuxtLink to="/" class="flex items-center gap-2.5 font-semibold tracking-tight text-white">
-              <UIcon name="i-lucide-audio-waveform" class="size-6 text-primary-400" />
-              <span class="text-lg">Ngom Studio</span>
-              <UBadge color="primary" variant="subtle" size="xs">Desktop</UBadge>
-            </NuxtLink>
+    <div class="flex min-h-screen bg-gray-950 text-gray-100">
+      <!-- Desktop Sidebar -->
+      <aside class="hidden w-64 shrink-0 border-r border-gray-800/80 lg:sticky lg:top-0 lg:block lg:h-screen">
+        <AppSidebar />
+      </aside>
 
-            <nav class="flex items-center gap-1">
-              <UButton
-                to="/"
-                variant="ghost"
-                color="neutral"
-                size="sm"
-                icon="i-lucide-languages"
-                active-class="bg-gray-800 text-white"
-              >
-                Doublage IA
-              </UButton>
-              <UButton
-                to="/stories"
-                variant="ghost"
-                color="neutral"
-                size="sm"
-                icon="i-lucide-clapperboard"
-                active-class="bg-gray-800 text-white"
-              >
-                Histoires 9:16
-              </UButton>
-              <UButton
-                to="/stories/wizard"
-                variant="ghost"
-                color="neutral"
-                size="sm"
-                icon="i-lucide-wand-sparkles"
-                active-class="bg-gray-800 text-white"
-              >
-                Assistant
-              </UButton>
-              <UButton
-                to="/stories/studio"
-                variant="ghost"
-                color="neutral"
-                size="sm"
-                icon="i-lucide-film"
-                active-class="bg-gray-800 text-white"
-              >
-                Studio
-              </UButton>
-              <UButton
-                to="/stories/settings"
-                variant="ghost"
-                color="neutral"
-                size="sm"
-                icon="i-lucide-settings"
-                active-class="bg-gray-800 text-white"
-              >
-                Réglages
-              </UButton>
-            </nav>
-          </div>
+      <!-- Main Column -->
+      <div class="flex min-w-0 flex-1 flex-col">
+        <!-- Mobile / Tablet Header -->
+        <header class="sticky top-0 z-40 flex items-center justify-between border-b border-gray-800/80 bg-gray-900/80 px-4 py-3 backdrop-blur lg:hidden">
+          <NuxtLink to="/" class="flex items-center gap-2 font-semibold tracking-tight text-white">
+            <UIcon name="i-lucide-audio-waveform" class="size-5 text-primary-400" />
+            <span>Ngom Studio</span>
+            <UBadge color="primary" variant="subtle" size="xs">Desktop</UBadge>
+          </NuxtLink>
 
-          <div class="hidden items-center gap-3 text-xs text-gray-400 md:flex">
-            <span>WhisperX · Demucs · NeuTTS · Kokoro ONNX · FFmpeg</span>
-          </div>
-        </div>
-      </header>
+          <UButton
+            type="button"
+            variant="ghost"
+            color="neutral"
+            icon="i-lucide-menu"
+            aria-label="Ouvrir le menu"
+            @click="mobileMenuOpen = true"
+          />
+        </header>
 
-      <main class="mx-auto max-w-7xl px-4 py-8">
-        <NuxtPage />
-      </main>
+        <!-- Mobile Slide-over Drawer -->
+        <USlideover v-model:open="mobileMenuOpen" side="left" class="lg:hidden">
+          <template #content>
+            <div class="h-full bg-gray-950">
+              <AppSidebar @navigate="mobileMenuOpen = false" />
+            </div>
+          </template>
+        </USlideover>
+
+        <!-- Workspace -->
+        <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <NuxtPage />
+        </main>
+      </div>
     </div>
   </UApp>
 </template>

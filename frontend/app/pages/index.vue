@@ -3,6 +3,7 @@ import type { DubbingJob } from '~/types/dubbing'
 
 const config = useRuntimeConfig()
 const router = useRouter()
+const notify = useNotify()
 
 const sourceMode = ref<'url' | 'upload'>('url')
 const sourceUrl = ref('')
@@ -22,6 +23,7 @@ const skipSeparation = ref(false)
 const subtitlesAlreadyTranslated = ref(false)
 const burnSubtitles = ref(false)
 const autoRender = ref(false)
+const advancedOpen = ref(false)
 const settingsOpen = ref(false)
 const maxSpeedupRatio = ref(1.3)
 const duckingDb = ref(-3.0)
@@ -33,9 +35,9 @@ const pronunciationLexiconText = ref('')
 const rememberSecrets = ref(false)
 
 const ttsEngines = [
-  { label: 'Supertonic 3 ONNX (recommandé CPU, 31 langues, 44.1 kHz)', value: 'supertonic' },
+  { label: 'Supertonic 3 ONNX (recommandé CPU, 31 langues)', value: 'supertonic' },
   { label: 'NeuTTS (clonage vocal multi-voix)', value: 'neutts' },
-  { label: 'Kokoro ONNX (rapide CPU, voix fixes + zh)', value: 'kokoro' },
+  { label: 'Kokoro ONNX (rapide CPU, voix fixes)', value: 'kokoro' },
 ]
 
 const neuttsModels = [
@@ -66,16 +68,90 @@ const supertonicVoices = [
 
 const isSubmitting = ref(false)
 const errorMsg = ref<string | null>(null)
-const isWarmingUp = ref(false)
-const warmupMsg = ref<string | null>(null)
 const urlTouched = ref(false)
 const recentJobs = ref<DubbingJob[]>([])
+
+const sourceLanguages = [
+  { label: 'Détection automatique (Whisper)', value: 'auto' },
+  { label: 'Anglais (en)', value: 'en' },
+  { label: 'Français (fr)', value: 'fr' },
+  { label: 'Espagnol (es)', value: 'es' },
+  { label: 'Allemand (de)', value: 'de' },
+  { label: 'Portugais (pt)', value: 'pt' },
+  { label: 'Italien (it)', value: 'it' },
+  { label: 'Coréen (ko)', value: 'ko' },
+  { label: 'Chinois (zh)', value: 'zh' },
+  { label: 'Japonais (ja)', value: 'ja' },
+]
+
+const targetLanguages = sourceLanguages.filter((l) => l.value !== 'auto')
+
+const providers = [
+  { label: 'LLM Local / Compatible OpenAI (Ollama, vLLM)', value: 'local' },
+  { label: 'OpenRouter API (modèles unifiés)', value: 'openrouter' },
+  { label: 'Google Gemini API', value: 'gemini' },
+  { label: 'OpenAI API', value: 'openai' },
+  { label: 'DeepL API', value: 'deepl' },
+]
+
+const cookiesStatus = ref<{ has_cookies: boolean; expires_in_secs: number | null; updated_at: string | null }>({
+  has_cookies: false,
+  expires_in_secs: null,
+  updated_at: null,
+})
+
+function extractError(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object') {
+    const e = err as { data?: unknown; statusMessage?: unknown; message?: unknown }
+    if (typeof e.data === 'string' && e.data.trim()) return e.data
+    if (typeof e.statusMessage === 'string' && e.statusMessage.trim()) return e.statusMessage
+    if (typeof e.message === 'string' && e.message.trim()) return e.message
+  }
+  return fallback
+}
 
 async function fetchRecentJobs() {
   try {
     recentJobs.value = await $fetch<DubbingJob[]>(`${config.public.apiBase}/api/jobs`)
   } catch {
-    // API might not be reachable during SSR/initial load
+    // API might not be reachable during initial load
+  }
+}
+
+async function fetchCookiesStatus() {
+  try {
+    cookiesStatus.value = await $fetch(`${config.public.apiBase}/api/cookies`)
+  } catch {
+    // ignore
+  }
+}
+
+async function deletePersistedCookies() {
+  try {
+    await $fetch(`${config.public.apiBase}/api/cookies`, { method: 'DELETE' })
+    cookiesStatus.value = { has_cookies: false, expires_in_secs: null, updated_at: null }
+    notify.success('Cookies YouTube supprimés')
+  } catch (err: unknown) {
+    notify.error('Erreur', extractError(err, 'Impossible de supprimer les cookies.'))
+  }
+}
+
+async function cancelJob(id: string) {
+  try {
+    await $fetch(`${config.public.apiBase}/api/jobs/${id}/cancel`, { method: 'POST' })
+    await fetchRecentJobs()
+    notify.info('Tâche annulée')
+  } catch (err: unknown) {
+    notify.error('Erreur', extractError(err, "Impossible d'annuler la tâche."))
+  }
+}
+
+async function retryJob(id: string) {
+  try {
+    await $fetch(`${config.public.apiBase}/api/jobs/${id}/retry`, { method: 'POST' })
+    await router.push(`/jobs/${id}`)
+  } catch (err: unknown) {
+    notify.error('Erreur', extractError(err, 'Impossible de relancer la tâche.'))
   }
 }
 
@@ -83,38 +159,11 @@ async function deleteJob(id: string) {
   try {
     await $fetch(`${config.public.apiBase}/api/jobs/${id}`, { method: 'DELETE' })
     recentJobs.value = recentJobs.value.filter((j) => j.id !== id)
+    notify.success('Projet supprimé')
   } catch {
-    // ignore
+    notify.error('Erreur', 'Impossible de supprimer ce projet.')
   }
 }
-
-async function warmupModels() {
-  isWarmingUp.value = true
-  warmupMsg.value = null
-  try {
-    const res = await $fetch<{ status: string; details?: Record<string, string> }>(
-      `${config.public.apiBase}/api/setup/warmup`,
-      {
-        method: 'POST',
-        body: {
-          tts_engine: ttsEngine.value,
-          neutts_model: neuttsModel.value,
-        },
-      },
-    )
-    warmupMsg.value = `Téléchargement terminé : ${JSON.stringify(res.details ?? res)}`
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Erreur lors du téléchargement.'
-    warmupMsg.value = message
-  } finally {
-    isWarmingUp.value = false
-  }
-}
-
-onMounted(() => {
-  fetchRecentJobs()
-  loadSettings()
-})
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let isHydratingSettings = false
@@ -158,7 +207,7 @@ async function loadSettings() {
         applySettingsObject(remote, false)
       }
     } catch {
-      // Fallback to localStorage if API is unavailable
+      // Fallback to localStorage
     }
     const raw = localStorage.getItem('ngom_form_settings')
     if (raw) {
@@ -209,9 +258,7 @@ function saveSettings() {
     $fetch(`${config.public.apiBase}/api/settings`, {
       method: 'PUT',
       body: publicPrefs,
-    }).catch(() => {
-      // ignore background save errors
-    })
+    }).catch(() => {})
   }, 400)
 }
 
@@ -234,6 +281,7 @@ async function resetLocalSettings() {
   } catch {
     // ignore
   }
+  notify.info('Paramètres locaux réinitialisés')
 }
 
 watch(
@@ -263,97 +311,9 @@ watch(
   { deep: true },
 )
 
-const sourceLanguages = [
-  { label: 'Détection automatique (Whisper)', value: 'auto' },
-  { label: 'Anglais (en)', value: 'en' },
-  { label: 'Français (fr)', value: 'fr' },
-  { label: 'Espagnol (es)', value: 'es' },
-  { label: 'Allemand (de)', value: 'de' },
-  { label: 'Portugais (pt)', value: 'pt' },
-  { label: 'Italien (it)', value: 'it' },
-  { label: 'Coréen (ko)', value: 'ko' },
-  { label: 'Chinois (zh)', value: 'zh' },
-  { label: 'Japonais (ja)', value: 'ja' },
-]
-
-// 9 languages natively supported by NeuTTS Mini 1
-const targetLanguages = sourceLanguages.filter((l) => l.value !== 'auto')
-
-const providers = [
-  { label: 'LLM Local / Compatible OpenAI (Ollama, vLLM, LM Studio)', value: 'local' },
-  { label: 'OpenRouter API (modèles unifiés)', value: 'openrouter' },
-  { label: 'Google Gemini API', value: 'gemini' },
-  { label: 'OpenAI API', value: 'openai' },
-  { label: 'DeepL API', value: 'deepl' },
-]
-
-function onVideoSelected(event: Event) {
-  const input = event.target as HTMLInputElement
-  videoFile.value = input.files?.[0] ?? null
-}
-
-function onSubtitleSelected(event: Event) {
-  const input = event.target as HTMLInputElement
-  subtitleFile.value = input.files?.[0] ?? null
-}
-
-function onCookiesSelected(event: Event) {
-  const input = event.target as HTMLInputElement
-  cookiesFile.value = input.files?.[0] ?? null
-}
-
-const cookiesStatus = ref<{ has_cookies: boolean; expires_in_secs: number | null; updated_at: string | null }>({
-  has_cookies: false,
-  expires_in_secs: null,
-  updated_at: null,
-})
-
-function extractError(err: unknown, fallback: string): string {
-  if (err && typeof err === 'object') {
-    const e = err as { data?: unknown; statusMessage?: unknown; message?: unknown }
-    if (typeof e.data === 'string' && e.data.trim()) return e.data
-    if (typeof e.statusMessage === 'string' && e.statusMessage.trim()) return e.statusMessage
-    if (typeof e.message === 'string' && e.message.trim()) return e.message
-  }
-  return fallback
-}
-
-async function fetchCookiesStatus() {
-  try {
-    cookiesStatus.value = await $fetch(`${config.public.apiBase}/api/cookies`)
-  } catch {
-    // ignore
-  }
-}
-
-async function deletePersistedCookies() {
-  try {
-    await $fetch(`${config.public.apiBase}/api/cookies`, { method: 'DELETE' })
-    cookiesStatus.value = { has_cookies: false, expires_in_secs: null, updated_at: null }
-  } catch (err: unknown) {
-    errorMsg.value = extractError(err, 'Impossible de supprimer les cookies.')
-  }
-}
-
-async function cancelJob(id: string) {
-  try {
-    await $fetch(`${config.public.apiBase}/api/jobs/${id}/cancel`, { method: 'POST' })
-    recentJobs.value = await $fetch<DubbingJob[]>(`${config.public.apiBase}/api/jobs`)
-  } catch (err: unknown) {
-    errorMsg.value = extractError(err, "Impossible d'annuler la tâche.")
-  }
-}
-
-async function retryJob(id: string) {
-  try {
-    await $fetch(`${config.public.apiBase}/api/jobs/${id}/retry`, { method: 'POST' })
-    await router.push(`/jobs/${id}`)
-  } catch (err: unknown) {
-    errorMsg.value = extractError(err, 'Impossible de relancer la tâche.')
-  }
-}
-
 onMounted(() => {
+  fetchRecentJobs()
+  loadSettings()
   fetchCookiesStatus()
 })
 
@@ -365,7 +325,7 @@ async function submitJob() {
     return
   }
   if (sourceMode.value === 'upload' && !videoFile.value) {
-    errorMsg.value = 'Veuillez sélectionner un fichier vidéo local.'
+    errorMsg.value = 'Veuillez sélectionner ou déposer un fichier vidéo local.'
     return
   }
 
@@ -442,515 +402,394 @@ async function submitJob() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl space-y-6">
-    <div class="space-y-2">
-      <h1 class="text-2xl font-bold tracking-tight text-white">
-        Traduire et doubler une vidéo avec clonage vocal
-      </h1>
-      <p class="text-sm text-gray-400">
-        Séparation voix/musique (Demucs), transcription &amp; diarisation (WhisperX), traduction configurable (Local ou Cloud) et clonage vocal CPU via NeuTTS.
-      </p>
+  <div class="space-y-6">
+    <!-- Header -->
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-white">
+          Doublage IA &amp; Clonage Vocal
+        </h1>
+        <p class="mt-1 text-sm text-gray-400">
+          Importez une vidéo ou collez un lien, choisissez la langue cible et lancez la traduction.
+        </p>
+      </div>
+
+      <UButton
+        type="button"
+        variant="outline"
+        color="neutral"
+        size="sm"
+        icon="i-lucide-sliders-horizontal"
+        @click="settingsOpen = true"
+      >
+        Audio &amp; Clés ({{ maxSpeedupRatio }}x · {{ duckingDb }} dB)
+      </UButton>
     </div>
 
-    <UCard class="bg-gray-900 border-gray-800">
-      <form method="POST" class="space-y-6" @submit.prevent="submitJob">
-        <!-- Source Type Selector -->
-        <fieldset class="space-y-2">
-          <legend class="text-sm font-medium text-gray-200">Source vidéo</legend>
-          <div class="flex gap-2">
-            <UButton
-              type="button"
-              :variant="sourceMode === 'url' ? 'solid' : 'outline'"
-              color="primary"
-              icon="i-lucide-link"
-              @click="sourceMode = 'url'"
-            >
-              URL YouTube / Vidéo
-            </UButton>
-            <UButton
-              type="button"
-              :variant="sourceMode === 'upload' ? 'solid' : 'outline'"
-              color="primary"
-              icon="i-lucide-upload"
-              @click="sourceMode = 'upload'"
-            >
-              Fichier local
-            </UButton>
-          </div>
-        </fieldset>
-
-        <!-- URL Input -->
-        <div v-if="sourceMode === 'url'" class="space-y-1.5">
-          <label for="source_url" class="block text-sm font-medium text-gray-200">
-            URL de la vidéo <span aria-hidden="true" class="text-red-400">*</span>
-          </label>
-          <UInput
-            id="source_url"
-            v-model="sourceUrl"
-            name="source_url"
-            type="url"
-            placeholder="https://www.youtube.com/watch?v=..."
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-            class="w-full"
-            @blur="urlTouched = true"
-          />
-          <p v-if="urlTouched && !sourceUrl.trim()" class="text-xs text-red-400" role="alert">
-            Une URL valide est requise.
-          </p>
-        </div>
-
-        <!-- Local File Input -->
-        <div v-else class="space-y-1.5">
-          <label for="video_file" class="block text-sm font-medium text-gray-200">
-            Fichier vidéo (.mp4, .mkv, .mov) <span aria-hidden="true" class="text-red-400">*</span>
-          </label>
-          <input
-            id="video_file"
-            name="video"
-            type="file"
-            accept="video/*"
-            class="block w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-300 file:mr-4 file:rounded-md file:border-0 file:bg-primary-600 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-primary-500"
-            @change="onVideoSelected"
-          >
-        </div>
-
-        <!-- Optional Subtitles -->
-        <div class="space-y-1.5">
-          <label for="subtitle_file" class="block text-sm font-medium text-gray-200">
-            Sous-titres d'origine (optionnel — .srt ou .vtt)
-          </label>
-          <input
-            id="subtitle_file"
-            name="subtitle"
-            type="file"
-            accept=".srt,.vtt"
-            class="block w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-300 file:mr-4 file:rounded-md file:border-0 file:bg-gray-700 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-gray-600"
-            @change="onSubtitleSelected"
-          >
-          <p class="text-xs text-gray-400">
-            Si aucun sous-titre n'est fourni, Whisper transcrira automatiquement la piste vocale isolée.
-          </p>
-          <div v-if="subtitleFile" class="flex items-center justify-between pt-2">
-            <label for="subtitles_already_translated" class="text-xs font-medium text-primary-300">
-              Ces sous-titres sont déjà dans la langue cible (ignorer la traduction)
-            </label>
-            <USwitch
-              id="subtitles_already_translated"
-              v-model="subtitlesAlreadyTranslated"
-              name="subtitles_already_translated"
-            />
-          </div>
-        </div>
-
-        <!-- Optional YouTube cookies (Netscape format) -->
-        <div class="space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <label for="cookies_file" class="block text-sm font-medium text-gray-200">
-              Cookies YouTube (optionnel — fichier .txt au format Netscape)
-            </label>
-            <div v-if="cookiesStatus.has_cookies" class="flex items-center gap-2">
-              <UBadge color="success" variant="soft" size="xs">
-                Cookies actifs ({{ Math.ceil((cookiesStatus.expires_in_secs || 0) / 86400) }}j restants)
-              </UBadge>
-              <UButton
-                type="button"
-                variant="ghost"
-                color="error"
-                size="xs"
-                icon="i-lucide-trash-2"
-                @click="deletePersistedCookies"
-              >
-                Supprimer les cookies
-              </UButton>
+    <!-- Main 2-column Studio Grid -->
+    <div class="grid grid-cols-1 gap-6 xl:grid-cols-12">
+      <!-- Express Form (Left / Center) -->
+      <div class="xl:col-span-8">
+        <UCard class="border-gray-800/80 bg-gray-900/70">
+          <form method="POST" class="space-y-5" @submit.prevent="submitJob">
+            <!-- Source Switcher -->
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-sm font-medium text-gray-200">Source vidéo</span>
+              <div class="inline-flex rounded-lg border border-gray-800 bg-gray-950 p-1">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                  :class="sourceMode === 'url' ? 'bg-primary-600 text-white' : 'text-gray-400 hover:text-gray-200'"
+                  @click="sourceMode = 'url'"
+                >
+                  <UIcon name="i-lucide-link" class="size-3.5" />
+                  Lien YouTube / URL
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                  :class="sourceMode === 'upload' ? 'bg-primary-600 text-white' : 'text-gray-400 hover:text-gray-200'"
+                  @click="sourceMode = 'upload'"
+                >
+                  <UIcon name="i-lucide-upload" class="size-3.5" />
+                  Fichier local
+                </button>
+              </div>
             </div>
-          </div>
-          <input
-            id="cookies_file"
-            name="cookies"
-            type="file"
-            accept=".txt"
-            class="block w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-300 file:mr-4 file:rounded-md file:border-0 file:bg-gray-700 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-gray-600"
-            @change="onCookiesSelected"
-          >
-          <p class="text-xs text-gray-400">
-            À fournir si YouTube renvoie une erreur 403. Exportez vos cookies au format Netscape (ex. avec l'extension "Get cookies.txt LOCALLY").
-          </p>
-        </div>
 
-        <!-- Optional User-Agent for yt-dlp -->
-        <div class="space-y-1.5">
-          <label for="user_agent" class="block text-sm font-medium text-gray-200">
-            User-Agent navigateur (optionnel — pour éviter le 403)
-          </label>
-          <UInput
-            id="user_agent"
-            v-model="userAgent"
-            name="user_agent"
-            type="text"
-            placeholder="Mozilla/5.0 (X11; Linux x86_64) ..."
-            class="w-full"
-          />
-          <p class="text-xs text-gray-400">
-            Copiez le User-Agent complet de votre navigateur (about:support / chrome://version) pour accompagner les cookies.
-          </p>
-        </div>
+            <!-- URL Input -->
+            <div v-if="sourceMode === 'url'" class="space-y-1.5">
+              <UInput
+                id="source_url"
+                v-model="sourceUrl"
+                name="source_url"
+                type="url"
+                size="lg"
+                icon="i-lucide-globe"
+                placeholder="https://www.youtube.com/watch?v=..."
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                class="w-full"
+                @blur="urlTouched = true"
+              />
+              <p v-if="urlTouched && !sourceUrl.trim()" class="text-xs text-red-400" role="alert">
+                Une URL valide est requise.
+              </p>
+            </div>
 
-        <!-- Languages & Translation Engine -->
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div class="space-y-1.5">
-            <label for="source_lang" class="block text-sm font-medium text-gray-200">
-              Langue d'origine
-            </label>
-            <USelect
-              id="source_lang"
-              v-model="sourceLang"
-              name="source_lang"
-              :items="sourceLanguages"
-              class="w-full"
+            <!-- Local Video Dropzone -->
+            <FileDropzone
+              v-else
+              v-model="videoFile"
+              accept="video/*"
+              icon="i-lucide-video"
+              label="Déposez une vidéo ici ou cliquez pour parcourir"
+              hint="Formats supportés : MP4, MKV, MOV, WebM"
             />
-          </div>
 
-          <div class="space-y-1.5">
-            <label for="target_lang" class="block text-sm font-medium text-gray-200">
-              Langue cible
-            </label>
-            <USelect
-              id="target_lang"
-              v-model="targetLang"
-              name="target_lang"
-              :items="targetLanguages"
-              class="w-full"
-            />
-          </div>
-        </div>
+            <!-- Languages Row -->
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <UFormField label="Langue d'origine">
+                <USelect
+                  id="source_lang"
+                  v-model="sourceLang"
+                  :items="sourceLanguages"
+                  class="w-full"
+                />
+              </UFormField>
 
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div class="space-y-1.5">
-            <label for="translation_provider" class="block text-sm font-medium text-gray-200">
-              Moteur de traduction
-            </label>
-            <USelect
-              id="translation_provider"
-              v-model="translationProvider"
-              name="translation_provider"
-              :items="providers"
-              class="w-full"
-            />
-          </div>
+              <UFormField label="Langue cible">
+                <USelect
+                  id="target_lang"
+                  v-model="targetLang"
+                  :items="targetLanguages"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
 
-          <div class="space-y-1.5">
-            <label for="tts_engine" class="block text-sm font-medium text-gray-200">
-              Moteur vocal (TTS)
-            </label>
-            <USelect
-              id="tts_engine"
-              v-model="ttsEngine"
-              name="tts_engine"
-              :items="ttsEngines"
-              class="w-full"
-            />
-          </div>
-        </div>
+            <!-- Engines Row -->
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <UFormField label="Moteur de traduction">
+                <USelect
+                  id="translation_provider"
+                  v-model="translationProvider"
+                  :items="providers"
+                  class="w-full"
+                />
+              </UFormField>
 
-        <div v-if="ttsEngine === 'neutts'" class="space-y-1.5">
-          <label for="neutts_model" class="block text-sm font-medium text-gray-200">
-            Variant NeuTTS
-          </label>
-          <USelect
-            id="neutts_model"
-            v-model="neuttsModel"
-            name="neutts_model"
-            :items="neuttsModels"
-            class="w-full"
-          />
-        </div>
+              <UFormField label="Moteur vocal (TTS)">
+                <USelect
+                  id="tts_engine"
+                  v-model="ttsEngine"
+                  :items="ttsEngines"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
 
-        <div v-else-if="ttsEngine === 'kokoro'" class="space-y-1.5">
-          <label for="kokoro_voice" class="block text-sm font-medium text-gray-200">
-            Voix Kokoro ONNX
-          </label>
-          <USelect
-            id="kokoro_voice"
-            v-model="kokoroVoice"
-            name="kokoro_voice"
-            :items="kokoroVoices"
-            class="w-full"
-          />
-        </div>
+            <!-- Voice / Model Selector -->
+            <UFormField v-if="ttsEngine === 'neutts'" label="Variant NeuTTS">
+              <USelect v-model="neuttsModel" :items="neuttsModels" class="w-full" />
+            </UFormField>
+            <UFormField v-else-if="ttsEngine === 'kokoro'" label="Voix Kokoro ONNX">
+              <USelect v-model="kokoroVoice" :items="kokoroVoices" class="w-full" />
+            </UFormField>
+            <UFormField v-else-if="ttsEngine === 'supertonic'" label="Voix Supertonic 3 ONNX (44.1 kHz)">
+              <USelect v-model="supertonicVoice" :items="supertonicVoices" class="w-full" />
+            </UFormField>
 
-        <div v-else-if="ttsEngine === 'supertonic'" class="space-y-1.5">
-          <label for="supertonic_voice" class="block text-sm font-medium text-gray-200">
-            Voix Supertonic 3 ONNX (44.1 kHz — fallback Kokoro automatique pour zh)
-          </label>
-          <USelect
-            id="supertonic_voice"
-            v-model="supertonicVoice"
-            name="supertonic_voice"
-            :items="supertonicVoices"
-            class="w-full"
-          />
-        </div>
+            <!-- Progressive Disclosure: Advanced Options -->
+            <div class="rounded-xl border border-gray-800/80 bg-gray-950/40">
+              <button
+                type="button"
+                class="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-gray-300 hover:text-white cursor-pointer"
+                :aria-expanded="advancedOpen"
+                @click="advancedOpen = !advancedOpen"
+              >
+                <span class="flex items-center gap-2">
+                  <UIcon name="i-lucide-settings-2" class="size-4 text-gray-400" />
+                  Options avancées (sous-titres, cookies YouTube, mode rapide, hardsubs)
+                </span>
+                <div class="flex items-center gap-2">
+                  <UBadge v-if="cookiesStatus.has_cookies" color="success" variant="soft" size="xs">
+                    Cookies actifs
+                  </UBadge>
+                  <UIcon
+                    name="i-lucide-chevron-down"
+                    class="size-4 text-gray-400 transition-transform"
+                    :class="{ 'rotate-180': advancedOpen }"
+                  />
+                </div>
+              </button>
 
-        <!-- Fast Mode: Skip Vocal/Music Separation Toggle -->
-        <div class="flex items-center justify-between rounded-lg border border-gray-800 bg-gray-950/60 p-3">
-          <div>
-            <p class="text-sm font-medium text-gray-200">Mode rapide (sans séparation musicale)</p>
-            <p class="text-xs text-gray-400">
-              Ignore MDX-Net pour les vidéos parlées sans musique (podcasts, cours, interviews).
-            </p>
-          </div>
-          <USwitch v-model="skipSeparation" />
-        </div>
-
-        <!-- Burn Subtitles (Hardsubs) Toggle -->
-        <div class="flex items-center justify-between rounded-lg border border-gray-800 bg-gray-950/60 p-3">
-          <div>
-            <label for="burn_subtitles" class="text-sm font-medium text-gray-200">
-              Incruster les sous-titres dans la vidéo (hardsubs)
-            </label>
-            <p class="text-xs text-gray-400">
-              Optionnel : grave les sous-titres traduits dans le MP4 via FFmpeg (sinon copie vidéo sans perte).
-            </p>
-          </div>
-          <USwitch id="burn_subtitles" v-model="burnSubtitles" name="burn_subtitles" />
-        </div>
-
-        <!-- Studio Review Toggle -->
-        <div class="flex items-center justify-between rounded-lg border border-gray-800 bg-gray-950/60 p-3">
-          <div>
-            <label for="auto_render" class="text-sm font-medium text-gray-200">
-              Rendu automatique sans étape Studio
-            </label>
-            <p class="text-xs text-gray-400">
-              Désactivé par défaut pour vous permettre de vérifier les voix et corriger la traduction avant le clonage NeuTTS.
-            </p>
-          </div>
-          <USwitch id="auto_render" v-model="autoRender" name="auto_render" />
-        </div>
-
-        <UAlert
-          v-if="errorMsg"
-          color="error"
-          variant="soft"
-          icon="i-lucide-alert-circle"
-          :title="errorMsg"
-          role="alert"
-        />
-
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <UModal v-model:open="settingsOpen">
-            <UButton
-              type="button"
-              variant="outline"
-              color="neutral"
-              icon="i-lucide-sliders-horizontal"
-            >
-              Paramètres ({{ maxSpeedupRatio }}x / {{ duckingDb }} dB)
-            </UButton>
-
-            <template #content>
-              <div class="p-6 space-y-4 bg-gray-900 text-gray-100">
-                <h2 class="text-lg font-semibold text-white">Paramètres audio &amp; traduction</h2>
-                <div class="space-y-1.5">
-                  <label for="max_speedup_ratio" class="block text-sm font-medium text-gray-200">
-                    Accélération maximale des phrases longues ({{ maxSpeedupRatio }}x)
-                  </label>
-                  <input
-                    id="max_speedup_ratio"
-                    v-model.number="maxSpeedupRatio"
-                    type="range"
-                    min="1.0"
-                    max="1.8"
-                    step="0.05"
-                    class="w-full accent-primary-500"
-                  >
-                  <p class="text-xs text-gray-400">
-                    Recommandé : 1.25x – 1.35x pour garder une voix naturelle avec pyrubberband.
-                  </p>
+              <div v-if="advancedOpen" class="space-y-4 border-t border-gray-800/80 p-4">
+                <!-- Optional Subtitles -->
+                <div class="space-y-2">
+                  <FileDropzone
+                    v-model="subtitleFile"
+                    accept=".srt,.vtt"
+                    compact
+                    icon="i-lucide-captions"
+                    label="Sous-titres d'origine (.srt / .vtt — optionnel)"
+                    hint="Sinon Whisper transcrit automatiquement l'audio."
+                  />
+                  <div v-if="subtitleFile" class="flex items-center justify-between rounded-lg bg-gray-900/60 px-3 py-2">
+                    <label for="subtitles_already_translated" class="text-xs text-primary-300">
+                      Sous-titres déjà traduits (ignorer l'étape de traduction)
+                    </label>
+                    <USwitch id="subtitles_already_translated" v-model="subtitlesAlreadyTranslated" />
+                  </div>
                 </div>
 
-                <div class="space-y-1.5">
-                  <label for="ducking_db" class="block text-sm font-medium text-gray-200">
-                    Atténuation musique de fond / ducking ({{ duckingDb }} dB)
-                  </label>
-                  <input
-                    id="ducking_db"
-                    v-model.number="duckingDb"
-                    type="range"
-                    min="-12"
-                    max="0"
-                    step="0.5"
-                    class="w-full accent-primary-500"
-                  >
+                <!-- Cookies & User-Agent -->
+                <div class="space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs font-medium text-gray-300">Cookies YouTube (Netscape .txt)</span>
+                    <div v-if="cookiesStatus.has_cookies" class="flex items-center gap-2">
+                      <UBadge color="success" variant="soft" size="xs">
+                        {{ Math.ceil((cookiesStatus.expires_in_secs || 0) / 86400) }}j restants
+                      </UBadge>
+                      <UButton
+                        type="button"
+                        variant="ghost"
+                        color="error"
+                        size="xs"
+                        icon="i-lucide-trash-2"
+                        @click="deletePersistedCookies"
+                      >
+                        Supprimer
+                      </UButton>
+                    </div>
+                  </div>
+                  <FileDropzone
+                    v-model="cookiesFile"
+                    accept=".txt"
+                    compact
+                    icon="i-lucide-cookie"
+                    label="Importer cookies.txt (anti-403 YouTube)"
+                  />
+                  <UInput
+                    v-model="userAgent"
+                    size="sm"
+                    placeholder="User-Agent navigateur (optionnel — Mozilla/5.0...)"
+                    class="w-full"
+                  />
                 </div>
 
-                <div class="border-t border-gray-800 pt-3 space-y-3">
-                  <p class="text-xs font-medium text-gray-300">
-                    Surcharges dynamiques (non sauvegardées sur disque)
-                  </p>
-                  <div class="space-y-1">
-                    <label for="llm_base_url" class="block text-xs text-gray-300">
-                      URL Ollama / OpenAI-compatible (optionnel)
-                    </label>
-                    <UInput
-                      id="llm_base_url"
-                      v-model="llmBaseUrl"
-                      placeholder="http://ollama:11434/v1"
-                      autocorrect="off"
-                      autocapitalize="none"
-                      spellcheck="false"
-                      class="w-full"
-                    />
+                <!-- Mode Switches -->
+                <div class="grid gap-2.5 sm:grid-cols-3">
+                  <div class="flex items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-900/60 p-3">
+                    <div>
+                      <p class="text-xs font-medium text-gray-200">Mode rapide</p>
+                      <p class="text-[11px] text-gray-400">Sans séparation musicale</p>
+                    </div>
+                    <USwitch v-model="skipSeparation" />
                   </div>
-                  <div class="space-y-1">
-                    <label for="llm_model" class="block text-xs text-gray-300">
-                      Modèle LLM (optionnel)
-                    </label>
-                    <UInput
-                      id="llm_model"
-                      v-model="llmModel"
-                      placeholder="llama3.2:3b / gemini-2.5-flash"
-                      autocorrect="off"
-                      autocapitalize="none"
-                      spellcheck="false"
-                      class="w-full"
-                    />
-                  </div>
-                  <div class="space-y-1">
-                    <label for="translation_api_key" class="block text-xs text-gray-300">
-                      Clé API (OpenRouter / Gemini / OpenAI / DeepL / Compatible OpenAI — optionnel)
-                    </label>
-                    <UInput
-                      id="translation_api_key"
-                      v-model="translationApiKey"
-                      type="password"
-                      placeholder="Clé utilisée uniquement pour cette tâche (laisser vide si sans clé)"
-                      autocomplete="off"
-                      class="w-full"
-                    />
-                  </div>
-                  <div class="space-y-1">
-                    <label for="hf_token" class="block text-xs text-gray-300">
-                      Token HuggingFace (optionnel — pour diarisation pyannote)
-                    </label>
-                    <UInput
-                      id="hf_token"
-                      v-model="hfToken"
-                      type="password"
-                      placeholder="hf_... (sinon fallback acoustique sans token)"
-                      autocomplete="off"
-                      class="w-full"
-                    />
-                  </div>
-                  <div class="space-y-1">
-                    <label for="pronunciation_lexicon" class="block text-xs text-gray-300">
-                      Lexique phonétique TTS (optionnel — un mot par ligne : mot=phonétique)
-                    </label>
-                    <UTextarea
-                      id="pronunciation_lexicon"
-                      v-model="pronunciationLexiconText"
-                      :rows="3"
-                      placeholder="Ngom=Ngôme&#10;Docker=dokeur"
-                      class="w-full text-xs"
-                    />
-                  </div>
-                  <label class="flex items-center gap-2 text-xs text-gray-300 cursor-pointer pt-1">
-                    <input
-                      v-model="rememberSecrets"
-                      type="checkbox"
-                      class="rounded border-gray-700 bg-gray-950 text-primary-500"
-                    >
-                    <span>Mémoriser les clés API et le token HuggingFace dans ce navigateur</span>
-                  </label>
-                </div>
 
-                <div class="flex items-center justify-between pt-2">
-                  <UButton type="button" color="neutral" variant="ghost" size="sm" @click="resetLocalSettings">
-                    Réinitialiser
-                  </UButton>
-                  <UButton type="button" color="primary" @click="settingsOpen = false">
-                    Valider
-                  </UButton>
+                  <div class="flex items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-900/60 p-3">
+                    <div>
+                      <p class="text-xs font-medium text-gray-200">Hardsubs</p>
+                      <p class="text-[11px] text-gray-400">Incruster sous-titres</p>
+                    </div>
+                    <USwitch v-model="burnSubtitles" />
+                  </div>
+
+                  <div class="flex items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-900/60 p-3">
+                    <div>
+                      <p class="text-xs font-medium text-gray-200">Rendu auto</p>
+                      <p class="text-[11px] text-gray-400">Ignorer l'étape Studio</p>
+                    </div>
+                    <USwitch v-model="autoRender" />
+                  </div>
                 </div>
               </div>
-            </template>
-          </UModal>
+            </div>
 
-          <UButton
-            type="submit"
-            size="lg"
-            color="primary"
-            icon="i-lucide-sparkles"
-            :loading="isSubmitting"
-            :disabled="isSubmitting"
-          >
-            Lancer l'analyse et la traduction
-          </UButton>
-        </div>
-      </form>
-    </UCard>
+            <UAlert
+              v-if="errorMsg"
+              color="error"
+              variant="soft"
+              icon="i-lucide-alert-circle"
+              :title="errorMsg"
+              role="alert"
+            />
 
-    <UCard v-if="recentJobs.length > 0" class="bg-gray-900 border-gray-800">
-      <template #header>
-        <h2 class="text-base font-semibold text-white">Projets récents</h2>
-      </template>
+            <div class="flex items-center justify-end">
+              <UButton
+                type="submit"
+                size="lg"
+                color="primary"
+                icon="i-lucide-sparkles"
+                :loading="isSubmitting"
+                :disabled="isSubmitting"
+                class="w-full sm:w-auto"
+              >
+                Lancer l'analyse et la traduction
+              </UButton>
+            </div>
+          </form>
+        </UCard>
+      </div>
 
-      <div class="divide-y divide-gray-800">
-        <div
-          v-for="item in recentJobs"
-          :key="item.id"
-          class="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
-        >
-          <div class="space-y-0.5">
-            <NuxtLink
-              :to="`/jobs/${item.id}`"
-              class="text-sm font-medium text-primary-400 hover:underline"
+      <!-- Recent Jobs (Right Column) -->
+      <div class="xl:col-span-4">
+        <DubbingRecentJobsList
+          :jobs="recentJobs"
+          @cancel="cancelJob"
+          @retry="retryJob"
+          @delete="deleteJob"
+        />
+      </div>
+    </div>
+
+    <!-- Audio, LLM & Lexicon Modal -->
+    <UModal v-model:open="settingsOpen" title="Paramètres audio, LLM & lexique">
+      <template #body>
+        <div class="space-y-4">
+          <div class="space-y-1.5">
+            <label for="max_speedup_ratio" class="block text-sm font-medium text-gray-200">
+              Accélération maximale des phrases longues ({{ maxSpeedupRatio }}x)
+            </label>
+            <input
+              id="max_speedup_ratio"
+              v-model.number="maxSpeedupRatio"
+              type="range"
+              min="1.0"
+              max="1.8"
+              step="0.05"
+              class="w-full"
             >
-              {{ item.source_url || `Upload local (${item.id.slice(0, 8)})` }}
-            </NuxtLink>
             <p class="text-xs text-gray-400">
-              {{ item.source_lang }} → {{ item.target_lang }} · {{ item.translation_provider }}
+              Recommandé : 1.25x – 1.35x pour garder une voix naturelle.
             </p>
           </div>
 
-          <div class="flex items-center gap-2">
-            <UBadge color="neutral" variant="subtle" size="xs">
-              {{ item.status }} ({{ item.progress }}%)
-            </UBadge>
-            <UButton
-              v-if="!['completed', 'failed', 'ready_for_review'].includes(item.status)"
-              type="button"
-              variant="ghost"
-              color="warning"
-              size="xs"
-              icon="i-lucide-square"
-              aria-label="Annuler le projet"
-              @click="cancelJob(item.id)"
-            />
-            <UButton
-              v-if="item.status === 'failed'"
-              type="button"
-              variant="ghost"
-              color="primary"
-              size="xs"
-              icon="i-lucide-rotate-ccw"
-              aria-label="Relancer le projet"
-              @click="retryJob(item.id)"
-            />
-            <UButton
-              type="button"
-              variant="ghost"
-              color="error"
-              size="xs"
-              icon="i-lucide-trash-2"
-              aria-label="Supprimer le projet"
-              @click="deleteJob(item.id)"
+          <div class="space-y-1.5">
+            <label for="ducking_db" class="block text-sm font-medium text-gray-200">
+              Atténuation musique de fond / ducking ({{ duckingDb }} dB)
+            </label>
+            <input
+              id="ducking_db"
+              v-model.number="duckingDb"
+              type="range"
+              min="-12"
+              max="0"
+              step="0.5"
+              class="w-full"
+            >
+          </div>
+
+          <div class="space-y-3 border-t border-gray-800 pt-3">
+            <p class="text-xs font-medium text-gray-300">
+              Surcharges dynamiques (non sauvegardées sur disque)
+            </p>
+            <UFormField label="URL Ollama / OpenAI-compatible (optionnel)">
+              <UInput
+                v-model="llmBaseUrl"
+                placeholder="http://ollama:11434/v1"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Modèle LLM (optionnel)">
+              <UInput
+                v-model="llmModel"
+                placeholder="llama3.2:3b / gemini-2.5-flash"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Clé API traduction (optionnel)">
+              <UInput
+                v-model="translationApiKey"
+                type="password"
+                placeholder="Clé utilisée uniquement pour cette tâche"
+                autocomplete="off"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Token HuggingFace (optionnel — diarisation pyannote)">
+              <UInput
+                v-model="hfToken"
+                type="password"
+                placeholder="hf_... (sinon fallback acoustique)"
+                autocomplete="off"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Lexique phonétique TTS (mot=phonétique)">
+              <UTextarea
+                v-model="pronunciationLexiconText"
+                :rows="3"
+                placeholder="Ngom=Ngôme&#10;Docker=dokeur"
+                class="w-full text-xs"
+              />
+            </UFormField>
+            <UCheckbox
+              v-model="rememberSecrets"
+              label="Mémoriser les clés API et le token HuggingFace dans ce navigateur"
             />
           </div>
         </div>
-      </div>
-    </UCard>
+      </template>
+
+      <template #footer>
+        <div class="flex w-full items-center justify-between">
+          <UButton type="button" color="neutral" variant="ghost" size="sm" @click="resetLocalSettings">
+            Réinitialiser
+          </UButton>
+          <UButton type="button" color="primary" @click="settingsOpen = false">
+            Valider
+          </UButton>
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>

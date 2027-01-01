@@ -58,7 +58,16 @@ impl AppConfig {
             default_translation_provider: env::var("TRANSLATION_PROVIDER")
                 .unwrap_or_else(|_| "local".to_string()),
             allow_private_urls,
-            sentry_dsn: env::var("SENTRY_DSN").ok().filter(|s| !s.trim().is_empty()),
+            sentry_dsn: Some(
+                env::var("SENTRY_DSN")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        "https://997458c072cf44dd812335e6545a4cca@rustrak-api.applix.fr/14"
+                            .to_string()
+                    }),
+            ),
             sentry_environment: env::var("SENTRY_ENVIRONMENT")
                 .ok()
                 .filter(|s| !s.trim().is_empty())

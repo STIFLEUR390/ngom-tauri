@@ -3,9 +3,11 @@ import type { DubbingJob } from '~/types/dubbing'
 
 const route = useRoute()
 const config = useRuntimeConfig()
+const notify = useNotify()
 const jobId = computed(() => String(route.params.id))
 
 const job = ref<DubbingJob | null>(null)
+const loading = ref(true)
 const isSaving = ref(false)
 const isRendering = ref(false)
 const isCancelling = ref(false)
@@ -15,6 +17,11 @@ const segmentAudioUrls = ref<Record<number, string>>({})
 const isClipping = ref(false)
 const autoClips = ref<Array<{ index: number; title: string; start: number; end: number; duration: number; score: number; media_url: string }>>([])
 const errorMsg = ref<string | null>(null)
+
+const videoTab = ref<'dubbed' | 'original'>('dubbed')
+const currentPlaybackTime = ref(0)
+const segmentSearch = ref('')
+const speakerFilter = ref<string>('all')
 
 const dubbedVideoEl = ref<HTMLVideoElement | null>(null)
 const originalVideoEl = ref<HTMLVideoElement | null>(null)
@@ -28,6 +35,21 @@ const isJobActive = computed(() =>
       !['completed', 'failed', 'ready_for_review'].includes(job.value.status),
   ),
 )
+
+const filteredSegments = computed(() => {
+  if (!job.value) return []
+  const q = segmentSearch.value.trim().toLowerCase()
+  return job.value.segments.filter((seg) => {
+    if (speakerFilter.value !== 'all' && seg.speaker_id !== speakerFilter.value) {
+      return false
+    }
+    if (!q) return true
+    return (
+      seg.original_text.toLowerCase().includes(q) ||
+      seg.translated_text.toLowerCase().includes(q)
+    )
+  })
+})
 
 function extractError(err: unknown, fallback: string): string {
   if (err && typeof err === 'object') {
@@ -60,8 +82,15 @@ async function fetchJob() {
   try {
     const data = await $fetch<DubbingJob>(`${config.public.apiBase}/api/jobs/${jobId.value}`)
     job.value = data
+    if (!data.dubbed_video_url && data.original_video_url) {
+      videoTab.value = 'original'
+    } else if (data.dubbed_video_url) {
+      videoTab.value = 'dubbed'
+    }
   } catch (err: unknown) {
     errorMsg.value = extractError(err, 'Impossible de charger la tâche.')
+  } finally {
+    loading.value = false
   }
 }
 
@@ -95,7 +124,7 @@ function connectSse() {
   }
 }
 
-async function saveEdits() {
+async function saveEdits(silent = false) {
   if (!job.value) return
   isSaving.value = true
   errorMsg.value = null
@@ -111,8 +140,11 @@ async function saveEdits() {
       },
     )
     job.value = updated
+    if (!silent) notify.success('Modifications sauvegardées')
   } catch (err: unknown) {
-    errorMsg.value = extractError(err, 'Erreur lors de la sauvegarde.')
+    const msg = extractError(err, 'Erreur lors de la sauvegarde.')
+    errorMsg.value = msg
+    notify.error('Sauvegarde échouée', msg)
   } finally {
     isSaving.value = false
   }
@@ -120,16 +152,19 @@ async function saveEdits() {
 
 async function startRender() {
   if (!job.value) return
-  await saveEdits()
+  await saveEdits(true)
   isRendering.value = true
   errorMsg.value = null
   try {
     await $fetch(`${config.public.apiBase}/api/jobs/${jobId.value}/render`, {
       method: 'POST',
     })
+    notify.info('Rendu du doublage lancé')
     if (!eventSource) connectSse()
   } catch (err: unknown) {
-    errorMsg.value = extractError(err, 'Erreur au lancement du rendu.')
+    const msg = extractError(err, 'Erreur au lancement du rendu.')
+    errorMsg.value = msg
+    notify.error('Erreur de rendu', msg)
   } finally {
     isRendering.value = false
   }
@@ -144,6 +179,7 @@ async function cancelJob() {
       method: 'POST',
     })
     await fetchJob()
+    notify.info('Tâche annulée')
   } catch (err: unknown) {
     errorMsg.value = extractError(err, "Erreur lors de l'annulation.")
   } finally {
@@ -160,11 +196,34 @@ async function retryJob() {
       method: 'POST',
     })
     await fetchJob()
+    notify.info('Tâche relancée')
     if (!eventSource) connectSse()
   } catch (err: unknown) {
     errorMsg.value = extractError(err, 'Erreur lors de la relance.')
   } finally {
     isRetrying.value = false
+  }
+}
+
+async function runAutoClip() {
+  isClipping.value = true
+  errorMsg.value = null
+  try {
+    const res = await $fetch<{ clips: typeof autoClips.value }>(
+      `${config.public.apiBase}/api/jobs/${jobId.value}/autoclip`,
+      {
+        method: 'POST',
+        body: { max_clips: 3, min_duration_sec: 15, max_duration_sec: 60, burn_subtitles: true },
+      },
+    )
+    autoClips.value = res.clips ?? []
+    notify.success(`${autoClips.value.length} clip(s) 9:16 généré(s)`)
+  } catch (err: unknown) {
+    const msg = extractError(err, 'Erreur Auto-Clip 9:16.')
+    errorMsg.value = msg
+    notify.error('Erreur Auto-Clip', msg)
+  } finally {
+    isClipping.value = false
   }
 }
 
@@ -175,7 +234,7 @@ function removeSegment(segId: number) {
 
 async function regenerateSegment(segId: number) {
   if (!job.value) return
-  await saveEdits()
+  await saveEdits(true)
   regeneratingSegId.value = segId
   errorMsg.value = null
   try {
@@ -184,21 +243,30 @@ async function regenerateSegment(segId: number) {
       { method: 'POST' },
     )
     segmentAudioUrls.value[segId] = `${mediaUrl(res.audio_url)}?t=${Date.now()}`
+    notify.success('Segment audio régénéré')
   } catch (err: unknown) {
-    errorMsg.value = extractError(err, 'Erreur lors de la régénération audio.')
+    const msg = extractError(err, 'Erreur lors de la régénération audio.')
+    errorMsg.value = msg
+    notify.error('Erreur audio', msg)
   } finally {
     regeneratingSegId.value = null
   }
 }
 
 function seekTo(seconds: number) {
-  if (dubbedVideoEl.value) {
-    dubbedVideoEl.value.currentTime = seconds
-    dubbedVideoEl.value.play().catch(() => {})
+  currentPlaybackTime.value = seconds
+  const activeVideo = videoTab.value === 'dubbed' && dubbedVideoEl.value
+    ? dubbedVideoEl.value
+    : originalVideoEl.value
+  if (activeVideo) {
+    activeVideo.currentTime = seconds
+    activeVideo.play().catch(() => {})
   }
-  if (originalVideoEl.value) {
-    originalVideoEl.value.currentTime = seconds
-  }
+}
+
+function onTimeUpdate(event: Event) {
+  const el = event.target as HTMLVideoElement
+  currentPlaybackTime.value = el.currentTime
 }
 
 function mediaUrl(relOrApiPath: string | null) {
@@ -208,15 +276,19 @@ function mediaUrl(relOrApiPath: string | null) {
   return `${config.public.apiBase}/api/jobs/${jobId.value}/media/${relOrApiPath}`
 }
 
-function formatTime(sec: number) {
-  const m = Math.floor(sec / 60)
-  const s = (sec % 60).toFixed(1).padStart(4, '0')
-  return `${m}:${s}`
+function onKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    event.preventDefault()
+    if (job.value && job.value.segments.length > 0 && !isSaving.value) {
+      saveEdits()
+    }
+  }
 }
 
 onMounted(async () => {
   await fetchJob()
   connectSse()
+  window.addEventListener('keydown', onKeydown)
 })
 
 onUnmounted(() => {
@@ -227,23 +299,35 @@ onUnmounted(() => {
     clearTimeout(sseReconnectTimer)
     sseReconnectTimer = null
   }
+  if (import.meta.client) {
+    window.removeEventListener('keydown', onKeydown)
+  }
 })
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div class="flex flex-wrap items-center justify-between gap-4">
-      <div>
-        <NuxtLink to="/" class="text-xs text-primary-400 hover:underline">
-          ← Nouvelle traduction
+  <div class="space-y-5">
+    <!-- Sticky Top Studio Bar -->
+    <div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-gray-800/80 bg-gray-900/70 px-4 py-3">
+      <div class="min-w-0">
+        <NuxtLink to="/" class="inline-flex items-center gap-1 text-xs text-primary-400 hover:underline">
+          <UIcon name="i-lucide-arrow-left" class="size-3.5" />
+          Retour aux doublages
         </NuxtLink>
-        <h1 class="mt-1 text-2xl font-bold text-white">Studio de doublage</h1>
+        <h1 class="mt-0.5 truncate text-lg font-bold text-white">
+          {{ job?.source_url || `Studio de doublage · ${jobId.slice(0, 8)}` }}
+        </h1>
       </div>
 
       <div v-if="job" class="flex flex-wrap items-center gap-2">
-        <UBadge color="primary" variant="subtle" size="lg">
+        <UBadge
+          :color="job.status === 'completed' ? 'success' : job.status === 'failed' ? 'error' : 'primary'"
+          variant="subtle"
+          size="md"
+        >
           {{ job.status }} ({{ job.progress }}%)
         </UBadge>
+
         <UButton
           v-if="isJobActive"
           type="button"
@@ -256,6 +340,7 @@ onUnmounted(() => {
         >
           Annuler
         </UButton>
+
         <UButton
           v-if="job.status === 'failed'"
           type="button"
@@ -268,6 +353,31 @@ onUnmounted(() => {
         >
           Relancer
         </UButton>
+
+        <template v-if="job.segments.length > 0">
+          <UButton
+            type="button"
+            variant="outline"
+            color="neutral"
+            size="sm"
+            icon="i-lucide-save"
+            :loading="isSaving"
+            @click="saveEdits(false)"
+          >
+            Sauvegarder
+          </UButton>
+          <UButton
+            type="button"
+            color="primary"
+            size="sm"
+            icon="i-lucide-play"
+            :loading="isRendering"
+            :disabled="isJobActive"
+            @click="startRender"
+          >
+            Générer ({{ job.tts_engine === 'kokoro' ? 'Kokoro' : job.tts_engine === 'supertonic' ? 'Supertonic' : 'NeuTTS' }})
+          </UButton>
+        </template>
       </div>
     </div>
 
@@ -280,271 +390,241 @@ onUnmounted(() => {
       role="alert"
     />
 
-    <!-- Progress Card -->
-    <UCard v-if="job" class="bg-gray-900 border-gray-800">
-      <div class="space-y-2">
-        <div class="flex items-center justify-between text-sm">
-          <span class="font-medium text-gray-200">{{ job.current_step }}</span>
-          <span class="text-gray-400">{{ job.progress }}%</span>
-        </div>
-        <UProgress v-model="job.progress" />
+    <!-- Loading Skeleton -->
+    <div v-if="loading" class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <USkeleton class="h-80 rounded-xl lg:col-span-5" />
+      <div class="space-y-3 lg:col-span-7">
+        <USkeleton class="h-28 rounded-xl" />
+        <USkeleton class="h-28 rounded-xl" />
+        <USkeleton class="h-28 rounded-xl" />
       </div>
-    </UCard>
+    </div>
 
-    <!-- Completed Video Preview -->
-    <UCard v-if="job?.status === 'completed' && job.dubbed_video_url" class="bg-gray-900 border-gray-800">
-      <template #header>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <h2 class="text-lg font-semibold text-white">Résultat final</h2>
-          <div class="flex flex-wrap items-center gap-2">
-            <UButton
-              :href="`${mediaUrl(job.dubbed_video_url)}?download=1`"
-              download="dubbed.mp4"
-              icon="i-lucide-download"
-              color="primary"
-              size="sm"
-            >
-              Télécharger MP4
-            </UButton>
-            <UButton
-              v-if="job.audio_wav_url"
-              :href="`${mediaUrl(job.audio_wav_url)}?download=1`"
-              download="mixed_dub.wav"
-              icon="i-lucide-music"
-              variant="outline"
-              size="sm"
-            >
-              Audio seul (.WAV)
-            </UButton>
-            <UButton
-              v-if="job.subtitle_srt_url"
-              :href="`${mediaUrl(job.subtitle_srt_url)}?download=1`"
-              download="dubbed.srt"
-              icon="i-lucide-captions"
-              variant="outline"
-              size="sm"
-            >
-              Sous-titres .SRT
-            </UButton>
-            <UButton
-              type="button"
-              color="secondary"
-              variant="soft"
-              size="sm"
-              icon="i-lucide-scissors"
-              :loading="isClipping"
-              @click="async () => {
-                isClipping = true
-                errorMsg = null
-                try {
-                  const res = await $fetch<{ clips: typeof autoClips.value }>(`${config.public.apiBase}/api/jobs/${jobId}/autoclip`, {
-                    method: 'POST',
-                    body: { max_clips: 3, min_duration_sec: 15, max_duration_sec: 60, burn_subtitles: true },
-                  })
-                  autoClips = res.clips ?? []
-                } catch (err) {
-                  errorMsg = extractError(err, 'Erreur Auto-Clip 9:16.')
-                } finally {
-                  isClipping = false
-                }
-              }"
-            >
-              Auto-Clip 9:16
-            </UButton>
-          </div>
-        </div>
-      </template>
+    <template v-else-if="job">
+      <!-- Pipeline Stepper -->
+      <DubbingJobPipelineStepper
+        :status="job.status"
+        :progress="job.progress"
+        :current-step="job.current_step"
+      />
 
-      <div v-if="autoClips.length" class="mb-4 rounded-lg border border-gray-800 bg-gray-950/60 p-3 space-y-3">
-        <div class="text-xs font-semibold text-primary-400">Clips verticaux 9:16 générés ({{ autoClips.length }})</div>
-        <div class="grid gap-3 md:grid-cols-3">
-          <div v-for="clip in autoClips" :key="clip.index" class="rounded border border-gray-800 bg-gray-900 p-2 space-y-2">
-            <div class="flex items-center justify-between text-xs">
-              <span class="font-medium text-white">{{ clip.title }}</span>
-              <span class="text-gray-400">{{ clip.duration }}s</span>
-            </div>
-            <video controls class="w-full rounded bg-black max-h-64" :src="mediaUrl(clip.media_url)" />
-            <UButton :href="`${mediaUrl(clip.media_url)}?download=1`" :download="`clip_${clip.index}.mp4`" size="xs" variant="soft" icon="i-lucide-download" block>
-              Télécharger
-            </UButton>
-          </div>
-        </div>
-      </div>
+      <!-- Split-View Studio -->
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <!-- Left Sticky Column: Video Preview, Exports, Speakers -->
+        <div class="space-y-5 lg:col-span-5 lg:sticky lg:top-6 lg:self-start">
+          <!-- Video Player Card -->
+          <UCard
+            v-if="job.dubbed_video_url || job.original_video_url"
+            class="border-gray-800/80 bg-gray-900/70"
+          >
+            <template #header>
+              <div class="flex items-center justify-between gap-2">
+                <div class="inline-flex rounded-lg border border-gray-800 bg-gray-950 p-1">
+                  <button
+                    v-if="job.dubbed_video_url"
+                    type="button"
+                    class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer"
+                    :class="videoTab === 'dubbed' ? 'bg-primary-600 text-white' : 'text-gray-400 hover:text-gray-200'"
+                    @click="videoTab = 'dubbed'"
+                  >
+                    Doublée ({{ job.target_lang.toUpperCase() }})
+                  </button>
+                  <button
+                    v-if="job.original_video_url"
+                    type="button"
+                    class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer"
+                    :class="videoTab === 'original' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:text-gray-200'"
+                    @click="videoTab = 'original'"
+                  >
+                    Originale ({{ job.source_lang.toUpperCase() }})
+                  </button>
+                </div>
 
-      <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div class="space-y-1.5">
-          <p class="text-xs font-medium text-primary-400">Version doublée ({{ job.target_lang }})</p>
-          <video
-            ref="dubbedVideoEl"
-            controls
-            class="w-full rounded-lg border border-gray-800 bg-black max-h-[420px]"
-            :src="mediaUrl(job.dubbed_video_url)"
-          />
-        </div>
-        <div v-if="job.original_video_url" class="space-y-1.5">
-          <p class="text-xs font-medium text-gray-400">Version originale ({{ job.source_lang }})</p>
-          <video
-            ref="originalVideoEl"
-            controls
-            class="w-full rounded-lg border border-gray-800 bg-black max-h-[420px]"
-            :src="mediaUrl(job.original_video_url)"
-          />
-        </div>
-      </div>
-    </UCard>
+                <span class="font-mono text-xs text-gray-400">
+                  {{ currentPlaybackTime.toFixed(1) }}s
+                </span>
+              </div>
+            </template>
 
-    <!-- Speakers Panel -->
-    <UCard v-if="job && job.speakers.length > 0" class="bg-gray-900 border-gray-800">
-      <template #header>
-        <h2 class="text-lg font-semibold text-white">
-          Voix détectées ({{ job.speakers.length }}) — Échantillons NeuTTS
-        </h2>
-      </template>
+            <video
+              v-show="videoTab === 'dubbed' && job.dubbed_video_url"
+              ref="dubbedVideoEl"
+              controls
+              class="w-full max-h-[360px] rounded-lg border border-gray-800 bg-black"
+              :src="mediaUrl(job.dubbed_video_url)"
+              @timeupdate="onTimeUpdate"
+            />
+            <video
+              v-show="videoTab === 'original' && job.original_video_url"
+              ref="originalVideoEl"
+              controls
+              class="w-full max-h-[360px] rounded-lg border border-gray-800 bg-black"
+              :src="mediaUrl(job.original_video_url)"
+              @timeupdate="onTimeUpdate"
+            />
 
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div
-          v-for="spk in job.speakers"
-          :key="spk.id"
-          class="rounded-lg border border-gray-800 bg-gray-950/60 p-4 space-y-3"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <UInput v-model="spk.label" size="sm" class="font-medium" />
-            <span class="text-xs text-gray-400">{{ spk.total_duration_sec }}s de parole</span>
-          </div>
-          <audio
-            v-if="spk.reference_audio_url"
-            controls
-            class="w-full h-9"
-            :src="mediaUrl(spk.reference_audio_url)"
-          />
-          <p v-if="spk.reference_text" class="text-xs text-gray-400 italic">
-            « {{ spk.reference_text }} »
-          </p>
-        </div>
-      </div>
-    </UCard>
-
-    <!-- Segments Editor -->
-    <UCard v-if="job && job.segments.length > 0" class="bg-gray-900 border-gray-800">
-      <template #header>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <h2 class="text-lg font-semibold text-white">
-            Timeline &amp; Traductions ({{ job.segments.length }} segments)
-          </h2>
-          <div class="flex gap-2">
-            <UButton
-              type="button"
-              variant="outline"
-              color="neutral"
-              icon="i-lucide-save"
-              :loading="isSaving"
-              @click="saveEdits"
-            >
-              Sauvegarder
-            </UButton>
-            <UButton
-              type="button"
-              color="primary"
-              icon="i-lucide-play"
-              :loading="isRendering"
-              :disabled="isJobActive"
-              @click="startRender"
-            >
-              Générer le doublage ({{ job.tts_engine === 'kokoro' ? 'Kokoro' : 'NeuTTS' }})
-            </UButton>
-          </div>
-        </div>
-      </template>
-
-      <div class="space-y-3">
-        <div
-          v-for="seg in job.segments"
-          :key="seg.id"
-          class="rounded-lg border border-gray-800 bg-gray-950/60 p-3 space-y-2"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                class="font-mono text-primary-400 hover:underline cursor-pointer"
-                title="Aller à ce timecode dans la vidéo"
-                @click="seekTo(seg.start)"
-              >
-                ▶ {{ formatTime(seg.start) }} → {{ formatTime(seg.end) }}
-              </button>
-              <input
-                v-model.number="seg.start"
-                type="number"
-                step="0.1"
-                min="0"
-                aria-label="Début (s)"
-                class="w-16 rounded border border-gray-800 bg-gray-900 px-1.5 py-0.5 font-mono text-xs text-gray-200"
-              >
-              <span>→</span>
-              <input
-                v-model.number="seg.end"
-                type="number"
-                step="0.1"
-                min="0"
-                aria-label="Fin (s)"
-                class="w-16 rounded border border-gray-800 bg-gray-900 px-1.5 py-0.5 font-mono text-xs text-gray-200"
-              >
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <UBadge v-if="seg.speed_ratio && seg.speed_ratio > 1" color="warning" variant="soft" size="xs">
-                Vitesse {{ seg.speed_ratio }}x
-              </UBadge>
-              <USelect
-                v-model="seg.speaker_id"
-                :items="job.speakers.map((s) => ({ label: s.label, value: s.id }))"
-                size="xs"
-                class="w-36"
-              />
+            <!-- Export Actions when completed -->
+            <div v-if="job.status === 'completed' && job.dubbed_video_url" class="mt-4 flex flex-wrap gap-2">
               <UButton
-                type="button"
-                variant="ghost"
+                :href="`${mediaUrl(job.dubbed_video_url)}?download=1`"
+                download="dubbed.mp4"
+                icon="i-lucide-download"
                 color="primary"
                 size="xs"
-                icon="i-lucide-refresh-cw"
-                :loading="regeneratingSegId === seg.id"
-                @click="regenerateSegment(seg.id)"
               >
-                Régénérer
+                MP4 doublé
+              </UButton>
+              <UButton
+                v-if="job.audio_wav_url"
+                :href="`${mediaUrl(job.audio_wav_url)}?download=1`"
+                download="mixed_dub.wav"
+                icon="i-lucide-music"
+                variant="outline"
+                size="xs"
+              >
+                Audio .WAV
+              </UButton>
+              <UButton
+                v-if="job.subtitle_srt_url"
+                :href="`${mediaUrl(job.subtitle_srt_url)}?download=1`"
+                download="dubbed.srt"
+                icon="i-lucide-captions"
+                variant="outline"
+                size="xs"
+              >
+                .SRT
               </UButton>
               <UButton
                 type="button"
-                variant="ghost"
-                color="error"
+                color="secondary"
+                variant="soft"
                 size="xs"
-                icon="i-lucide-trash-2"
-                aria-label="Supprimer ce segment"
-                @click="removeSegment(seg.id)"
+                icon="i-lucide-scissors"
+                :loading="isClipping"
+                @click="runAutoClip"
+              >
+                Auto-Clip 9:16
+              </UButton>
+            </div>
+          </UCard>
+
+          <!-- Auto-Clips 9:16 -->
+          <UCard v-if="autoClips.length" class="border-gray-800/80 bg-gray-900/70">
+            <template #header>
+              <h2 class="text-sm font-semibold text-primary-400">
+                Clips verticaux 9:16 ({{ autoClips.length }})
+              </h2>
+            </template>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div v-for="clip in autoClips" :key="clip.index" class="rounded-lg border border-gray-800 bg-gray-950/60 p-2 space-y-2">
+                <div class="flex items-center justify-between text-xs">
+                  <span class="truncate font-medium text-white">{{ clip.title }}</span>
+                  <span class="text-gray-400">{{ clip.duration }}s</span>
+                </div>
+                <video controls class="w-full rounded bg-black max-h-48" :src="mediaUrl(clip.media_url)" />
+                <UButton
+                  :href="`${mediaUrl(clip.media_url)}?download=1`"
+                  :download="`clip_${clip.index}.mp4`"
+                  size="xs"
+                  variant="soft"
+                  icon="i-lucide-download"
+                  block
+                >
+                  Télécharger
+                </UButton>
+              </div>
+            </div>
+          </UCard>
+
+          <!-- Speakers Panel -->
+          <UCard v-if="job.speakers.length > 0" class="border-gray-800/80 bg-gray-900/70">
+            <template #header>
+              <h2 class="text-sm font-semibold text-white">
+                Voix détectées ({{ job.speakers.length }})
+              </h2>
+            </template>
+
+            <div class="space-y-3">
+              <div
+                v-for="spk in job.speakers"
+                :key="spk.id"
+                class="rounded-lg border border-gray-800/80 bg-gray-950/60 p-3 space-y-2"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <UInput v-model="spk.label" size="xs" class="flex-1 font-medium" />
+                  <span class="text-[11px] text-gray-400 shrink-0">{{ spk.total_duration_sec }}s</span>
+                </div>
+                <audio
+                  v-if="spk.reference_audio_url"
+                  controls
+                  class="h-8 w-full"
+                  :src="mediaUrl(spk.reference_audio_url)"
+                />
+                <p v-if="spk.reference_text" class="text-[11px] italic text-gray-400 line-clamp-2">
+                  « {{ spk.reference_text }} »
+                </p>
+              </div>
+            </div>
+          </UCard>
+        </div>
+
+        <!-- Right Column: Timeline & Segments -->
+        <div class="lg:col-span-7">
+          <UCard v-if="job.segments.length > 0" class="border-gray-800/80 bg-gray-900/70">
+            <template #header>
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <h2 class="text-sm font-semibold text-white">
+                  Timeline &amp; Traductions ({{ filteredSegments.length }}/{{ job.segments.length }})
+                </h2>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <UInput
+                    v-model="segmentSearch"
+                    size="xs"
+                    icon="i-lucide-search"
+                    placeholder="Filtrer les segments..."
+                    class="w-44"
+                  />
+                  <USelect
+                    v-model="speakerFilter"
+                    size="xs"
+                    :items="[
+                      { label: 'Toutes les voix', value: 'all' },
+                      ...job.speakers.map((s) => ({ label: s.label, value: s.id })),
+                    ]"
+                    class="w-36"
+                  />
+                </div>
+              </div>
+            </template>
+
+            <div class="space-y-3">
+              <DubbingSegmentCard
+                v-for="seg in filteredSegments"
+                :key="seg.id"
+                :segment="seg"
+                :speakers="job.speakers"
+                :is-active="currentPlaybackTime >= seg.start && currentPlaybackTime <= seg.end"
+                :is-regenerating="regeneratingSegId === seg.id"
+                :audio-url="segmentAudioUrls[seg.id]"
+                @seek="seekTo"
+                @regenerate="regenerateSegment"
+                @remove="removeSegment"
               />
             </div>
-          </div>
+          </UCard>
 
-          <p class="text-xs text-gray-400">{{ seg.original_text }}</p>
-          <UTextarea
-            v-model="seg.translated_text"
-            :rows="2"
-            class="w-full text-sm"
-            placeholder="Texte traduit..."
-          />
-          <UInput
-            v-model="seg.phonetic_text"
-            size="xs"
-            icon="i-lucide-audio-lines"
-            class="w-full"
-            placeholder="Prononciation phonétique TTS (optionnel, ex: païtonne, [[mot|phonétique]] ou ipa:...)"
-          />
-          <audio
-            v-if="segmentAudioUrls[seg.id]"
-            controls
-            class="w-full h-8"
-            :src="segmentAudioUrls[seg.id]"
-          />
+          <UCard v-else class="border-gray-800/80 bg-gray-900/70">
+            <div class="py-12 text-center space-y-2">
+              <UIcon name="i-lucide-audio-waveform" class="mx-auto size-8 text-gray-500 animate-pulse" />
+              <p class="text-sm font-medium text-gray-300">Analyse en cours...</p>
+              <p class="text-xs text-gray-400">
+                Les segments et les voix apparaîtront ici dès la fin de la transcription.
+              </p>
+            </div>
+          </UCard>
         </div>
       </div>
-    </UCard>
+    </template>
   </div>
 </template>
