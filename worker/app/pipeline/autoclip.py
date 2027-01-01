@@ -215,6 +215,8 @@ def generate_autoclips_9_16(
                 .replace("'", "\\'")
                 .replace("[", "\\[")
                 .replace("]", "\\]")
+                .replace(",", "\\,")
+                .replace(";", "\\;")
             )
             vf += f",subtitles={escaped}"
 

@@ -86,7 +86,7 @@ cargo check --manifest-path api/Cargo.toml
 cargo test --manifest-path api/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 
-# Installateur desktop complet (.deb, .AppImage, .exe NSIS, .dmg)
+# Installateur desktop complet (.deb, .exe NSIS, .dmg)
 npm run tauri:build
 ```
 

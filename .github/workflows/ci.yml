@@ -18,6 +18,21 @@ jobs:
       - run: cargo check
       - run: cargo test
 
+  rust-story-core:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: story-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev pkg-config ffmpeg
+      - run: cargo check
+      - run: cargo test
+
   python-worker:
     runs-on: ubuntu-latest
     defaults:

@@ -169,6 +169,34 @@ fn apply_models_env_vars(models_dir: &Path) {
     }
 }
 
+fn validate_tar_archive(archive_path: &Path) -> Result<(), String> {
+    let output = Command::new("tar")
+        .args(["-tzf"])
+        .arg(archive_path)
+        .output()
+        .map_err(|e| format!("Erreur inspection archive tar: {e}"))?;
+    if !output.status.success() {
+        return Err("Impossible de lire le contenu de l'archive tar.gz".to_string());
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    for entry in listing.lines() {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+            return Err(format!("Chemin absolu interdit dans l'archive: {trimmed}"));
+        }
+        if Path::new(trimmed)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("Traversée de répertoire interdite dans l'archive: {trimmed}"));
+        }
+    }
+    Ok(())
+}
+
 fn extract_models_archive(archive_path: &Path, data_dir: &Path) -> Result<(), String> {
     let models_dir = data_dir.join("models");
     std::fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
@@ -205,6 +233,7 @@ fn extract_models_archive(archive_path: &Path, data_dir: &Path) -> Result<(), St
             }
         }
     } else {
+        validate_tar_archive(archive_path)?;
         let status = Command::new("tar")
             .args(["-xzf"])
             .arg(archive_path)
@@ -397,6 +426,7 @@ async fn restart_local_worker(
     if let Ok(mut guard) = state.worker_child.lock() {
         if let Some(mut child) = guard.take() {
             let _ = child.kill();
+            let _ = child.wait();
         }
     }
     let data_dir = app
@@ -416,35 +446,104 @@ async fn restart_local_worker(
     Ok(false)
 }
 
+async fn run_direct_step(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+) -> Result<(i32, String, String), String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let output = tokio::time::timeout(std::time::Duration::from_secs(600), cmd.output())
+        .await
+        .map_err(|_| format!("Délai d'exécution dépassé (600s) pour `{program}`"))?
+        .map_err(|e| format!("Erreur exécution `{program}`: {e}"))?;
+    Ok((
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    ))
+}
+
 #[tauri::command]
 async fn run_validated_shell_command(
-    app: AppHandle,
+    _app: AppHandle,
     command: String,
     cwd: Option<String>,
 ) -> Result<ShellCommandResult, String> {
-    use tauri_plugin_shell::ShellExt;
-
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Err("La commande ne peut pas être vide.".into());
     }
-    let mut cmd = if cfg!(windows) {
-        app.shell().command("cmd").args(["/C", trimmed])
-    } else {
-        app.shell().command("sh").args(["-c", trimmed])
-    };
-    if let Some(dir) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        cmd = cmd.current_dir(PathBuf::from(dir));
+    let cwd_path = cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if let Some(ref dir) = cwd_path {
+        if !dir.is_dir() {
+            return Err("Répertoire de travail invalide.".into());
+        }
     }
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| format!("Erreur exécution shell: {e}"))?;
+    let cwd_ref = cwd_path.as_deref();
+
+    let steps: Vec<(&str, Vec<&str>)> = match trimmed {
+        "worker\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000" => {
+            vec![(
+                "worker\\.venv\\Scripts\\python.exe",
+                vec!["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
+            )]
+        }
+        "worker/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000" => {
+            vec![(
+                "worker/.venv/bin/uvicorn",
+                vec!["app.main:app", "--host", "127.0.0.1", "--port", "8000"],
+            )]
+        }
+        "worker/.venv/bin/pip install -r worker/requirements.txt && worker/.venv/bin/pip install git+https://github.com/neuphonic/neutts.git" => {
+            vec![
+                ("worker/.venv/bin/pip", vec!["install", "-r", "worker/requirements.txt"]),
+                ("worker/.venv/bin/pip", vec!["install", "git+https://github.com/neuphonic/neutts.git"]),
+            ]
+        }
+        "node scripts/fetch-ffmpeg.mjs" => {
+            vec![("node", vec!["scripts/fetch-ffmpeg.mjs"])]
+        }
+        "worker/.venv/bin/python worker/scripts/preload_models.py" => {
+            vec![("worker/.venv/bin/python", vec!["worker/scripts/preload_models.py"])]
+        }
+        _ => {
+            return Err(
+                "Commande refusée : seules les actions de remédiation validées sont autorisées."
+                    .into(),
+            );
+        }
+    };
+
+    let mut all_stdout = String::new();
+    let mut all_stderr = String::new();
+    let mut last_code = 0;
+
+    for (program, args) in steps {
+        let (code, out, err) = run_direct_step(program, &args, cwd_ref).await?;
+        if !out.is_empty() {
+            all_stdout.push_str(&out);
+        }
+        if !err.is_empty() {
+            all_stderr.push_str(&err);
+        }
+        last_code = code;
+        if code != 0 {
+            break;
+        }
+    }
 
     Ok(ShellCommandResult {
-        exit_code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        exit_code: last_code,
+        stdout: all_stdout,
+        stderr: all_stderr,
     })
 }
 
@@ -701,12 +800,18 @@ fn ensure_models_dir(app: &AppHandle, data_dir: &Path) -> Option<PathBuf> {
             serde_json::json!({ "status": "extracting", "archive": archive.to_string_lossy() }),
         );
         info!("Extracting offline AI models archive {:?} into {:?}", archive, data_dir);
-        let status = Command::new("tar")
-            .args(["-xzf"])
-            .arg(&archive)
-            .arg("-C")
-            .arg(data_dir)
-            .status();
+        let status = match validate_tar_archive(&archive) {
+            Ok(()) => Command::new("tar")
+                .args(["-xzf"])
+                .arg(&archive)
+                .arg("-C")
+                .arg(data_dir)
+                .status(),
+            Err(e) => {
+                error!("Unsafe models archive {:?}: {}", archive, e);
+                Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            }
+        };
         if let Some(state) = app.try_state::<DesktopState>() {
             if let Ok(mut flag) = state.models_extracting.lock() {
                 *flag = false;
@@ -723,6 +828,7 @@ fn ensure_models_dir(app: &AppHandle, data_dir: &Path) -> Option<PathBuf> {
 
 fn configure_worker_env(cmd: &mut Command, app: &AppHandle, data_dir: &Path, media_dir: &Path) {
     cmd.env("MEDIA_DIR", media_dir)
+        .env("STORY_DATA_DIR", data_dir)
         .env("WORKER_HOST", "127.0.0.1")
         .env("WORKER_PORT", "8000");
 
@@ -1166,6 +1272,7 @@ pub fn run() {
                 if let Ok(mut guard) = state.worker_child.lock() {
                     if let Some(mut child) = guard.take() {
                         let _ = child.kill();
+                        let _ = child.wait();
                     }
                 }
             }

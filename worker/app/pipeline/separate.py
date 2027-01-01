@@ -1,5 +1,6 @@
 import logging
 import shutil
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -11,30 +12,32 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 _separator_cache: dict[str, object] = {}
+_separator_lock = threading.Lock()
 
 
 def get_separator(model_filename: Optional[str] = None):
     model_name = (model_filename or settings.separation_model or "Kim_Vocal_2.onnx").strip()
-    if model_name not in _separator_cache:
-        from audio_separator.separator import Separator
+    with _separator_lock:
+        if model_name not in _separator_cache:
+            from audio_separator.separator import Separator
 
-        models_dir = Path(settings.separation_models_dir)
-        models_dir.mkdir(parents=True, exist_ok=True)
-        sep = Separator(
-            log_level=logging.INFO,
-            model_file_dir=str(models_dir),
-            output_format="WAV",
-            mdx_params={
-                "hop_length": 1024,
-                "segment_size": 256,
-                "overlap": 0.25,
-                "batch_size": 1,
-                "enable_denoise": False,
-            },
-        )
-        sep.load_model(model_filename=model_name)
-        _separator_cache[model_name] = sep
-    return _separator_cache[model_name]
+            models_dir = Path(settings.separation_models_dir)
+            models_dir.mkdir(parents=True, exist_ok=True)
+            sep = Separator(
+                log_level=logging.INFO,
+                model_file_dir=str(models_dir),
+                output_format="WAV",
+                mdx_params={
+                    "hop_length": 1024,
+                    "segment_size": 256,
+                    "overlap": 0.25,
+                    "batch_size": 1,
+                    "enable_denoise": False,
+                },
+            )
+            sep.load_model(model_filename=model_name)
+            _separator_cache[model_name] = sep
+        return _separator_cache[model_name]
 
 
 def separate_vocals_and_music(
@@ -63,10 +66,11 @@ def separate_vocals_and_music(
         return vocals, accompaniment
 
     sep = get_separator(model_filename=model_filename)
-    sep.output_dir = str(sep_out)
-    if getattr(sep, "model_instance", None) is not None:
-        sep.model_instance.output_dir = str(sep_out)
-    output_files = sep.separate(str(audio_wav))
+    with _separator_lock:
+        sep.output_dir = str(sep_out)
+        if getattr(sep, "model_instance", None) is not None:
+            sep.model_instance.output_dir = str(sep_out)
+        output_files = sep.separate(str(audio_wav))
 
     vocals_src: Optional[Path] = None
     inst_src: Optional[Path] = None

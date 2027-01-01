@@ -272,9 +272,26 @@ pub async fn transcribe_handler(
     State(state): State<AppState>,
     Json(req): Json<AsrRequest>,
 ) -> Result<Json<AsrResponse>, (StatusCode, String)> {
-    let audio_path = PathBuf::from(req.audio_path.trim());
-    let res = transcribe_audio(&state.http, &state.config.media_dir, &audio_path, &req.source_lang)
+    let raw_path = PathBuf::from(req.audio_path.trim());
+    let canonical_media = tokio::fs::canonicalize(&state.config.media_dir)
         .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Media dir error: {e}")))?;
+    let canonical_audio = tokio::fs::canonicalize(&raw_path)
+        .await
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Audio file not found".to_string()))?;
+    if !canonical_audio.starts_with(&canonical_media) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "audio_path must be inside MEDIA_DIR".to_string(),
+        ));
+    }
+    let res = transcribe_audio(
+        &state.http,
+        &state.config.media_dir,
+        &canonical_audio,
+        &req.source_lang,
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(res))
 }

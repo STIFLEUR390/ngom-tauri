@@ -1025,6 +1025,17 @@ pub async fn autoclip_job(
             .ok_or((StatusCode::NOT_FOUND, "Job not found".to_string()))?
     };
     let req = body.map(|b| b.0).unwrap_or_default();
+    if let Some(ref base) = req.llm_base_url {
+        let trimmed = base.trim();
+        if !trimmed.is_empty() {
+            validate_outbound_url(trimmed, state.config.allow_private_urls).map_err(|reason| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    format!("llm_base_url invalide: {reason}"),
+                )
+            })?;
+        }
+    }
     let worker_url = state.next_worker_url();
     let payload = serde_json::json!({
         "job_id": id,

@@ -11,8 +11,8 @@ import pysrt
 import webvtt
 
 
-def _run(cmd: list[str]) -> None:
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def _run(cmd: list[str], timeout: int = 600) -> None:
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"Command failed ({' '.join(cmd)}): {proc.stderr[-2000:]}")
 
@@ -64,6 +64,8 @@ def ingest_media(
                 str(target_video),
             ])
     elif source_url:
+        if not (source_url.startswith("http://") or source_url.startswith("https://")):
+            raise ValueError("source_url must start with http:// or https://")
         # yt-dlp with StreamDub/VidBee-inspired client rotation & error classification
         base_args = [
             "--no-playlist",
@@ -86,7 +88,7 @@ def ingest_media(
                 ytdlp_args = list(base_args)
                 if client_spec:
                     ytdlp_args += ["--extractor-args", f"youtube:player_client={client_spec}"]
-                ytdlp_args.append(source_url)
+                ytdlp_args += ["--", source_url]
                 try:
                     if getattr(sys, "frozen", False):
                         _run_ytdlp_inprocess(ytdlp_args)
@@ -109,8 +111,10 @@ def ingest_media(
                         or "sign in to confirm" in err_low
                     ):
                         try:
-                            Path(cookies_path).unlink(missing_ok=True)
-                        except OSError:
+                            p = Path(cookies_path).resolve()
+                            if p.is_relative_to(job_dir.resolve()):
+                                p.unlink(missing_ok=True)
+                        except (OSError, ValueError):
                             pass
                         raise RuntimeError(
                             "Les cookies YouTube ont expiré ou ont été révoqués par YouTube et ont été supprimés. "

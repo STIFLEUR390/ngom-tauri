@@ -110,7 +110,30 @@ pub fn project_export_renders_zip(
 
 #[tauri::command]
 pub fn write_social_text_file(destination: String, content: String) -> ApiResult<String> {
-    let dest = std::path::PathBuf::from(destination.trim());
+    let trimmed = destination.trim();
+    if trimmed.is_empty() {
+        return Err(crate::error::ApiError::validation(
+            "Destination path cannot be empty",
+        ));
+    }
+    let dest = std::path::PathBuf::from(trimmed);
+    if dest
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(crate::error::ApiError::validation(
+            "Path traversal ('..') is not allowed in destination",
+        ));
+    }
+    let is_txt = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+    if !is_txt {
+        return Err(crate::error::ApiError::validation(
+            "Social text export destination must have a .txt extension",
+        ));
+    }
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;

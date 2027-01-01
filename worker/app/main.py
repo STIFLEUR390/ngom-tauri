@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -122,7 +123,7 @@ class WarmupRequest(BaseModel):
 @app.post("/warmup")
 def warmup(req: Optional[WarmupRequest] = None):
     engine = ((req.tts_engine if req else None) or settings.tts_engine or "supertonic").lower()
-    result: dict[str, Optional[str]] = {"asr": "tinyasr"}
+    result: dict[str, Optional[str]] = {"asr": "ok"}
 
     if engine in ("supertonic", "all"):
         try:
@@ -155,6 +156,16 @@ def warmup(req: Optional[WarmupRequest] = None):
     return {"status": status, "details": result}
 
 
+def _safe_media_path(raw_path: str, label: str = "path") -> Path:
+    if not raw_path or not raw_path.strip():
+        raise HTTPException(status_code=400, detail=f"Invalid {label}")
+    base = Path(settings.media_dir).resolve()
+    resolved = Path(raw_path.strip()).resolve()
+    if not resolved.is_relative_to(base):
+        raise HTTPException(status_code=403, detail=f"{label} must be inside MEDIA_DIR")
+    return resolved
+
+
 def _safe_job_dir(job_id: str) -> Path:
     if not job_id or "/" in job_id or "\\" in job_id or ".." in job_id:
         raise HTTPException(status_code=400, detail="Invalid job_id")
@@ -168,13 +179,16 @@ def _safe_job_dir(job_id: str) -> Path:
 @app.post("/analyze")
 def analyze(req: AnalyzeRequest):
     job_dir = _safe_job_dir(req.job_id)
+    video_path_in = str(_safe_media_path(req.video_path, "video_path")) if req.video_path else None
+    subtitle_path_in = str(_safe_media_path(req.subtitle_path, "subtitle_path")) if req.subtitle_path else None
+    cookies_path_in = str(_safe_media_path(req.cookies_path, "cookies_path")) if req.cookies_path else None
     try:
         video_path, audio_wav, existing_subs = ingest_media(
             job_dir=job_dir,
             source_url=req.source_url,
-            video_path=req.video_path,
-            subtitle_path=req.subtitle_path,
-            cookies_path=req.cookies_path,
+            video_path=video_path_in,
+            subtitle_path=subtitle_path_in,
+            cookies_path=cookies_path_in,
             user_agent=req.user_agent,
         )
         vocals_wav, _accompaniment_wav = separate_vocals_and_music(
@@ -350,13 +364,30 @@ class TtsCloneRequest(BaseModel):
     neutts_model: Optional[str] = None
 
 
+def _safe_tts_path(raw_path: str, label: str = "path", require_wav: bool = True) -> Path:
+    if not raw_path or not raw_path.strip():
+        raise HTTPException(status_code=400, detail=f"Invalid {label}")
+    resolved = Path(raw_path.strip()).resolve()
+    allowed_roots = [Path(settings.media_dir).resolve()]
+    story_dir = os.getenv("STORY_DATA_DIR", "").strip()
+    if story_dir:
+        allowed_roots.append(Path(story_dir).resolve())
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(status_code=403, detail=f"{label} must be inside an allowed data directory")
+    if require_wav and resolved.suffix.lower() != ".wav":
+        raise HTTPException(status_code=400, detail=f"{label} must be a .wav file")
+    return resolved
+
+
 @app.post("/tts_clone")
 def tts_clone(req: TtsCloneRequest):
+    out_path = _safe_tts_path(req.out_path, "out_path")
+    ref_audio_path = str(_safe_tts_path(req.ref_audio_path, "ref_audio_path", require_wav=False)) if req.ref_audio_path else None
     try:
         out = synthesize_single_neutts_wav(
             text=req.text,
-            out_path=Path(req.out_path),
-            ref_audio_path=req.ref_audio_path,
+            out_path=out_path,
+            ref_audio_path=ref_audio_path,
             ref_text=req.ref_text,
             target_lang=req.target_lang,
             neutts_model=req.neutts_model,
@@ -377,10 +408,11 @@ class TtsSupertonicRequest(BaseModel):
 
 @app.post("/tts_supertonic")
 def tts_supertonic(req: TtsSupertonicRequest):
+    out_path = _safe_tts_path(req.out_path, "out_path")
     try:
         out = synthesize_single_supertonic_wav(
             text=req.text,
-            out_path=Path(req.out_path),
+            out_path=out_path,
             voice=req.voice,
             target_lang=req.target_lang,
             speed=req.speed,
