@@ -341,6 +341,9 @@ def synthesize(req: SynthesizeRequest):
             "subtitle_srt_rel": srt_path.name,
             "segments": updated_segments,
         }
+    except (ValueError, FileNotFoundError) as exc:
+        logger.warning("Synthesize pipeline rejected for job %s: %s", req.job_id, exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logging.exception("Synthesize pipeline failed for job %s", req.job_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -364,6 +367,9 @@ def autoclip(req: AutoClipRequest):
             api_key=req.api_key,
         )
         return {"job_id": req.job_id, "clips": clips}
+    except (ValueError, FileNotFoundError) as exc:
+        logger.warning("AutoClip rejected for job %s: %s", req.job_id, exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logging.exception("AutoClip failed for job %s", req.job_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -407,6 +413,9 @@ def regenerate_segment(req: RegenerateSegmentRequest):
             "segment_id": req.segment["id"],
             "audio_rel": rel_path,
         }
+    except (ValueError, FileNotFoundError) as exc:
+        logger.warning("Segment regeneration rejected for job %s: %s", req.job_id, exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logging.exception("Segment regeneration failed for job %s", req.job_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -450,6 +459,9 @@ def tts_clone(req: TtsCloneRequest):
             neutts_model=req.neutts_model,
         )
         return {"ok": True, "out_path": str(out)}
+    except (ValueError, FileNotFoundError) as exc:
+        logger.warning("TTS clone rejected: %s", exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logging.exception("TTS clone failed")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -475,6 +487,9 @@ def tts_supertonic(req: TtsSupertonicRequest):
             speed=req.speed,
         )
         return {"ok": True, "out_path": str(out)}
+    except (ValueError, FileNotFoundError) as exc:
+        logger.warning("Supertonic TTS rejected: %s", exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logging.exception("Supertonic TTS failed")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
