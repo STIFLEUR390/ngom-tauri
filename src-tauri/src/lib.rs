@@ -879,6 +879,31 @@ fn configure_worker_env(cmd: &mut Command, app: &AppHandle, data_dir: &Path, med
     }
 }
 
+fn configure_worker_stdio(cmd: &mut Command, data_dir: &Path) {
+    use std::process::Stdio;
+    let _ = std::fs::create_dir_all(data_dir);
+    let log_path = data_dir.join("worker.log");
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+    {
+        Ok(stdout_file) => match stdout_file.try_clone() {
+            Ok(stderr_file) => {
+                cmd.stdout(Stdio::from(stdout_file))
+                    .stderr(Stdio::from(stderr_file));
+            }
+            Err(_) => {
+                cmd.stdout(Stdio::from(stdout_file)).stderr(Stdio::null());
+            }
+        },
+        Err(_) => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+}
+
 fn spawn_local_worker(app: &AppHandle, data_dir: &Path, media_dir: &Path) -> Option<Child> {
     if let Some(bundled_bin) = find_bundled_worker_bin(app) {
         info!("Starting bundled Ngom AI worker: {:?}", bundled_bin);
@@ -887,6 +912,7 @@ fn spawn_local_worker(app: &AppHandle, data_dir: &Path, media_dir: &Path) -> Opt
             cmd.current_dir(parent);
         }
         configure_worker_env(&mut cmd, app, data_dir, media_dir);
+        configure_worker_stdio(&mut cmd, data_dir);
         if app
             .try_state::<DesktopState>()
             .is_some_and(|s| s.shutting_down.load(Ordering::SeqCst))
@@ -920,6 +946,7 @@ fn spawn_local_worker(app: &AppHandle, data_dir: &Path, media_dir: &Path) -> Opt
     ])
     .current_dir(&worker_dir);
     configure_worker_env(&mut cmd, app, data_dir, media_dir);
+    configure_worker_stdio(&mut cmd, data_dir);
     if app
         .try_state::<DesktopState>()
         .is_some_and(|s| s.shutting_down.load(Ordering::SeqCst))

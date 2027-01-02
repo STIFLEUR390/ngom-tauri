@@ -35,6 +35,10 @@ def _run_ytdlp_inprocess(args: list[str]) -> None:
         raise RuntimeError(f"Command failed (yt_dlp {' '.join(args)}): {buf.getvalue()[-2000:]}")
 
 
+class MediaIngestError(RuntimeError):
+    """Expected external/user media ingestion failure (e.g., YouTube 403/429/expired cookies)."""
+
+
 def ingest_media(
     job_dir: Path,
     source_url: Optional[str] = None,
@@ -66,11 +70,11 @@ def ingest_media(
     elif source_url:
         if not (source_url.startswith("http://") or source_url.startswith("https://")):
             raise ValueError("source_url must start with http:// or https://")
-        # yt-dlp with StreamDub/VidBee-inspired client rotation & error classification
+        has_cookies = bool(cookies_path and os.path.exists(cookies_path))
         base_args = [
             "--no-playlist",
             "--remote-components", "ejs:github",
-            "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best",
             "--merge-output-format", "mp4",
             "-o", str(target_video),
         ]
@@ -78,14 +82,31 @@ def ingest_media(
             base_args += ["--js-runtimes", "node"]
         if user_agent:
             base_args += ["--user-agent", user_agent]
-        if cookies_path and os.path.exists(cookies_path):
-            base_args += ["--cookies", cookies_path]
 
-        client_rotations = [None, "tv_embedded,web_safari", "android_vr"]
+        # Rotate cookie-compatible clients first, then cookieless fallbacks (avoid android_vr which requires GVS PO Token).
+        if has_cookies:
+            attempts: list[tuple[bool, Optional[str]]] = [
+                (True, None),
+                (True, "web_safari,web"),
+                (True, "tv,web_safari"),
+                (False, None),
+                (False, "web_safari,web"),
+                (False, "tv"),
+            ]
+        else:
+            attempts = [
+                (False, None),
+                (False, "web_safari,web"),
+                (False, "tv"),
+                (False, "mweb"),
+            ]
+
         last_exc: Optional[RuntimeError] = None
         try:
-            for client_spec in client_rotations:
+            for use_cookies, client_spec in attempts:
                 ytdlp_args = list(base_args)
+                if use_cookies and cookies_path:
+                    ytdlp_args += ["--cookies", cookies_path]
                 if client_spec:
                     ytdlp_args += ["--extractor-args", f"youtube:player_client={client_spec}"]
                 ytdlp_args += ["--", source_url]
@@ -103,10 +124,10 @@ def ingest_media(
                     err_low = str(exc).lower()
                     # Stop immediately on rate-limit/antibot to protect user IP
                     if "429" in err_low or "too many requests" in err_low:
-                        raise RuntimeError(
+                        raise MediaIngestError(
                             f"YouTube limite temporairement les requêtes (HTTP 429). Réessayez plus tard. Détail: {exc}"
                         ) from exc
-                    if cookies_path and (
+                    if use_cookies and cookies_path and (
                         "cookies are no longer valid" in err_low
                         or "sign in to confirm" in err_low
                     ):
@@ -116,14 +137,21 @@ def ingest_media(
                                 p.unlink(missing_ok=True)
                         except (OSError, ValueError):
                             pass
-                        raise RuntimeError(
+                        raise MediaIngestError(
                             "Les cookies YouTube ont expiré ou ont été révoqués par YouTube et ont été supprimés. "
                             "Exportez de nouveaux cookies depuis une fenêtre de navigation privée (youtube.com/robots.txt) puis fermez-la. "
                             f"Détail: {exc}"
                         ) from exc
-                    # Otherwise try next player_client in rotation
+                    # Otherwise try next client/cookie combination in rotation
             if last_exc is not None:
-                raise last_exc
+                err_low = str(last_exc).lower()
+                if "403" in err_low or "forbidden" in err_low:
+                    raise MediaIngestError(
+                        "YouTube a bloqué le téléchargement de la vidéo (HTTP 403 Forbidden). "
+                        "Rafraîchissez vos cookies YouTube via l'extension ou vérifiez que la vidéo est accessible. "
+                        f"Détail: {last_exc}"
+                    ) from last_exc
+                raise MediaIngestError(str(last_exc)) from last_exc
         finally:
             # Only remove per-job cookie files; persisted (shared) cookies live 7 days.
             if cookies_path:

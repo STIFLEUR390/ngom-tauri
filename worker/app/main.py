@@ -1,13 +1,67 @@
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+
+class _SafeTextStream:
+    """Wrap stdout/stderr so BrokenPipeError or closed handles never crash tqdm/logging."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.encoding = getattr(stream, "encoding", None) or "utf-8"
+        self.errors = getattr(stream, "errors", None) or "replace"
+
+    def write(self, data):
+        if self._stream is None:
+            return len(data) if isinstance(data, str) else 0
+        try:
+            return self._stream.write(data)
+        except (BrokenPipeError, OSError):
+            self._stream = None
+            return len(data) if isinstance(data, str) else 0
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        if self._stream is None:
+            return
+        try:
+            self._stream.flush()
+        except (BrokenPipeError, OSError):
+            self._stream = None
+
+    def isatty(self):
+        if self._stream is None:
+            return False
+        try:
+            return bool(self._stream.isatty())
+        except Exception:
+            return False
+
+    def __getattr__(self, name):
+        if self._stream is None:
+            raise AttributeError(name)
+        return getattr(self._stream, name)
+
+
+def _install_safe_stdio() -> None:
+    if not isinstance(sys.stdout, _SafeTextStream):
+        sys.stdout = _SafeTextStream(sys.stdout)
+    if not isinstance(sys.stderr, _SafeTextStream):
+        sys.stderr = _SafeTextStream(sys.stderr)
+
+
+_install_safe_stdio()
+
 from app.config import settings
-from app.pipeline.ingest import ingest_media
+from app.pipeline.ingest import MediaIngestError, ingest_media
 from app.pipeline.separate import separate_vocals_and_music
 from app.pipeline.transcribe import transcribe_and_diarize
 from app.pipeline.translate import translate_segments
@@ -222,6 +276,9 @@ def analyze(req: AnalyzeRequest):
             "segments": segments,
             "original_video_rel": video_path.name,
         }
+    except (MediaIngestError, ValueError) as exc:
+        logger.warning("Analyze pipeline rejected for job %s: %s", req.job_id, exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logging.exception("Analyze pipeline failed for job %s", req.job_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
