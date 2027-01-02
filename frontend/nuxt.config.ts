@@ -2,6 +2,9 @@ export default defineNuxtConfig({
   ssr: false,
   compatibilityDate: '2025-01-01',
   devtools: { enabled: true },
+  experimental: {
+    appManifest: false,
+  },
   modules: ['@nuxt/ui', '@sentry/nuxt/module'],
   colorMode: {
     preference: 'dark',
